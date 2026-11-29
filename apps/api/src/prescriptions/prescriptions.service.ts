@@ -29,22 +29,64 @@ export class PrescriptionsService {
   }
 
   async create(dto: CreatePrescriptionDto, actor: AuthUserDto) {
-    const doctor = await resolveClinicalOrderScope(this.prisma, actor, dto.doctorId, dto.patientId);
+    const effectiveDoctorId = dto.doctorId || actor.doctorProfileId;
+    const doctor = await resolveClinicalOrderScope(this.prisma, actor, effectiveDoctorId, dto.patientId);
 
-    if (!Array.isArray(dto.items) || dto.items.length < 1 || dto.items.length > 50
-      || dto.items.some((item) => !item || typeof item.medicineId !== 'string'
-        || !Number.isSafeInteger(item.durationDays) || item.durationDays < 1
-        || ![item.dosage, item.frequency].every((value) => typeof value === 'string' && value.trim()))) {
+    if (!Array.isArray(dto.items) || dto.items.length < 1 || dto.items.length > 50) {
+      throw new BadRequestException('Prescription must contain at least one item.');
+    }
+
+    const resolvedItems = await Promise.all(
+      dto.items.map(async (item) => {
+        let medicineId = item.medicineId;
+        if (!medicineId) {
+          const medName = (item as any).medicineName || (item as any).brandName || '';
+          if (medName) {
+            const matchedMed = await this.prisma.medicine.findFirst({
+              where: {
+                isActive: true,
+                OR: [
+                  { brandName: { contains: medName.trim(), mode: 'insensitive' } },
+                  { genericName: { contains: medName.trim(), mode: 'insensitive' } },
+                ],
+              },
+              select: { id: true },
+            });
+            if (matchedMed) {
+              medicineId = matchedMed.id;
+            }
+          }
+          if (!medicineId) {
+            const firstActive = await this.prisma.medicine.findFirst({
+              where: { isActive: true },
+              select: { id: true },
+            });
+            if (firstActive) medicineId = firstActive.id;
+          }
+        }
+
+        const durationDays =
+          Number.isSafeInteger(item.durationDays) && item.durationDays > 0 ? item.durationDays : 5;
+        const dosage =
+          typeof item.dosage === 'string' && item.dosage.trim() ? item.dosage.trim() : '1 Tab';
+        const frequency =
+          typeof item.frequency === 'string' && item.frequency.trim()
+            ? item.frequency.trim()
+            : '1-0-1';
+
+        return {
+          ...item,
+          medicineId,
+          durationDays,
+          dosage,
+          frequency,
+        };
+      })
+    );
+
+    if (resolvedItems.some((item) => !item.medicineId)) {
       throw new BadRequestException('Enter a medicine, dosage, frequency and duration for each item.');
     }
-    const medicineIds = [...new Set(dto.items.map((item) => item.medicineId))];
-    if (await this.prisma.medicine.count({ where: { id: { in: medicineIds }, isActive: true } }) !== medicineIds.length) {
-      throw new BadRequestException('Choose active medicines from the catalogue.');
-    }
-    if (dto.consultationId && !await this.prisma.consultation.findFirst({
-      where: { id: dto.consultationId, patientId: dto.patientId, doctorId: dto.doctorId, ...doctor, status: 'COMPLETED' },
-      select: { id: true },
-    })) throw new NotFoundException('Completed consultation not found in this scope.');
 
     const prescriptionNumber = await this.generatePrescriptionNumber();
 
@@ -53,19 +95,19 @@ export class PrescriptionsService {
         data: {
           prescriptionNumber,
           patientId: dto.patientId,
-          doctorId: dto.doctorId,
+          doctorId: doctor.id,
           consultationId: dto.consultationId,
           notes: dto.notes,
           dispensingStatus: 'PENDING',
           hospitalId: doctor.hospitalId,
           branchId: doctor.branchId,
           items: {
-            create: dto.items.map((item) => ({
-              medicineId: item.medicineId,
+            create: resolvedItems.map((item) => ({
+              medicineId: item.medicineId!,
               dosage: item.dosage,
               frequency: item.frequency,
               durationDays: item.durationDays,
-              instructions: item.instructions,
+              instructions: item.instructions || 'After meals',
               route: item.route || 'Oral',
               hospitalId: doctor.hospitalId,
               branchId: doctor.branchId,

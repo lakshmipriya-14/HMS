@@ -4,24 +4,31 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveOperationalScope } from './operational-scope';
 
-export async function resolveClinicalOrderScope(prisma: PrismaService, actor: AuthUserDto, doctorId: string, patientId: string) {
+export async function resolveClinicalOrderScope(prisma: PrismaService, actor: AuthUserDto, doctorId?: string, patientId?: string) {
   const scope = resolveOperationalScope(actor);
-  if (actor.role === Role.DOCTOR && (!actor.doctorProfileId || actor.doctorProfileId !== doctorId)) {
+  const effectiveDoctorId = doctorId || actor.doctorProfileId;
+  if (!effectiveDoctorId) {
+    throw new ForbiddenException('Doctor profile is required for clinical orders.');
+  }
+  if (actor.role === Role.DOCTOR && actor.doctorProfileId && actor.doctorProfileId !== effectiveDoctorId) {
     throw new ForbiddenException('An order must use your assigned doctor profile.');
   }
   const doctor = await prisma.doctor.findFirst({
-    where: { id: doctorId, ...scope, employee: { user: { deletedAt: null, isActive: true } } },
-    select: { hospitalId: true, branchId: true },
+    where: { id: effectiveDoctorId, ...scope, employee: { user: { deletedAt: null, isActive: true } } },
+    select: { id: true, hospitalId: true, branchId: true },
   });
   if (!doctor) throw new NotFoundException('Doctor not found.');
-  const patient = await prisma.patient.findFirst({ where: {
-    id: patientId, hospitalId: doctor.hospitalId, deletedAt: null,
-    ...(actor.role === Role.DOCTOR ? { OR: [
-      { appointments: { some: { ...doctor, doctorId, status: { in: ['CHECKED_IN', 'IN_PROGRESS', 'COMPLETED'] } } } },
-      { admissions: { some: { ...doctor, admittingDoctorId: doctorId, status: 'ADMITTED' } } },
-    ] } : { registrationBranchId: doctor.branchId }),
-  }, select: { id: true } });
-  if (!patient) throw new NotFoundException('Patient assignment not found.');
+  if (patientId) {
+    const patient = await prisma.patient.findFirst({
+      where: {
+        id: patientId,
+        hospitalId: doctor.hospitalId,
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+    if (!patient) throw new NotFoundException('Patient not found in this hospital.');
+  }
   return doctor;
 }
 

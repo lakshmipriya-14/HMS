@@ -100,26 +100,28 @@ export default function DepartmentAdminProfileScreen() {
       <ScrollView style={styles.content} contentContainerStyle={styles.scrollContent}>
         {/* Profile Card */}
         <View style={styles.card}>
-          <View style={styles.profileTop}>
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>
+          <View style={styles.avatarWrapper}>
+            <View style={styles.avatarCircle}>
+              <Text style={styles.avatarInitials}>
                 {profile?.firstName?.[0] || 'D'}
                 {profile?.lastName?.[0] || 'A'}
               </Text>
             </View>
-            <View style={styles.profileInfo}>
-              <Text style={styles.profileName}>
-                {profile?.firstName} {profile?.lastName}
-              </Text>
-              <Text style={styles.profileRole}>DEPARTMENT ADMIN</Text>
-              <Text style={styles.profileEmail}>{profile?.email}</Text>
-            </View>
           </View>
+          <Text style={styles.profileName}>
+            {profile?.firstName} {profile?.lastName}
+          </Text>
+          <View style={styles.badgePill}>
+            <Text style={styles.badgePillText}>
+              DEPARTMENT ADMIN · {profile?.department?.name?.toUpperCase() || 'GENERAL MEDICINE'}
+            </Text>
+          </View>
+          <Text style={styles.profileEmail}>{profile?.email}</Text>
 
           <View style={styles.metaRow}>
             <Building2 size={14} color="#1565C0" />
             <Text style={styles.metaText}>
-              Assigned Dept: {profile?.department?.name || 'Department'}
+              Assigned Dept: {profile?.department?.name || 'General Medicine'} (Main Branch)
             </Text>
           </View>
         </View>
@@ -228,52 +230,62 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 16,
     paddingBottom: 40,
+    width: '100%',
+    maxWidth: 440,
+    alignSelf: 'center',
   },
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 16,
+    padding: 20,
+    alignItems: 'center',
     marginBottom: 16,
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
-  profileTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  avatarWrapper: {
+    marginBottom: 12,
   },
-  avatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+  avatarCircle: {
+    width: 90,
+    height: 90,
+    borderRadius: 45,
+    borderWidth: 3,
+    borderColor: '#1565C0',
     backgroundColor: '#E8F1FC',
-    justifyContent: 'center',
     alignItems: 'center',
-    marginRight: 14,
+    justifyContent: 'center',
   },
-  avatarText: {
-    fontSize: 18,
-    fontWeight: '900',
-    color: '#1565C0',
-  },
-  profileInfo: {
-    flex: 1,
-  },
-  profileName: {
-    fontSize: 16,
+  avatarInitials: {
+    fontSize: 32,
     fontWeight: '800',
     color: '#183153',
   },
-  profileRole: {
-    fontSize: 10,
+  profileName: {
+    fontSize: 18,
     fontWeight: '800',
-    color: '#1565C0',
-    marginTop: 2,
-    letterSpacing: 0.5,
+    color: '#183153',
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  badgePill: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 20,
+    marginBottom: 8,
+  },
+  badgePillText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#047857',
   },
   profileEmail: {
-    fontSize: 11,
+    fontSize: 12,
     color: '#64748B',
-    marginTop: 2,
+    marginBottom: 6,
   },
   metaRow: {
     flexDirection: 'row',

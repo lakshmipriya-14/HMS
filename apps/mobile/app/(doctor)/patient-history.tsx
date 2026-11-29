@@ -106,12 +106,12 @@ export default function DoctorPatientHistory() {
 }
 
 const styles = StyleSheet.create({
-  page: { backgroundColor: '#FFFFFF', padding: 16, gap: 14, flexGrow: 1 },
+  page: { backgroundColor: '#F8FAFC', padding: 16, gap: 14, flexGrow: 1 },
   section: { gap: 8 },
-  heading: { color: UyirinaiTheme.colors.primary, fontSize: 17, fontWeight: '800' },
+  heading: { color: UyirinaiTheme.colors.primary, fontSize: 16, fontWeight: '800' },
   label: { color: '#183153', fontWeight: '700' },
   detail: { color: '#475569' },
-  card: { padding: 12, gap: 4, borderRadius: 10, backgroundColor: '#fff7f7', borderWidth: 1, borderColor: '#E8F1FC' },
-  exportButton: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
+  card: { padding: 14, gap: 4, borderRadius: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.03, shadowRadius: 3, elevation: 1 },
+  exportButton: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', marginTop: 4 },
   exportText: { color: UyirinaiTheme.colors.primary, fontWeight: '700' },
 });

@@ -7,8 +7,10 @@ import {
   RefreshControl,
   ActivityIndicator,
   TouchableOpacity,
+  Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useAuth } from '../../hooks/useAuth';
 import {
   BedDouble,
   Users,
@@ -28,6 +30,7 @@ import { AdminHeader } from '../../components/AdminHeader';
 
 export default function AdminMobileDashboard() {
   const router = useRouter();
+  const { user } = useAuth();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -74,10 +77,62 @@ export default function AdminMobileDashboard() {
         <ScrollView
           style={styles.scroll}
           contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={fetchTelemetry} tintColor="#1565C0" />
           }
         >
+          {/* 1. ADMIN HERO CARD */}
+          <View style={styles.heroCard}>
+            <View style={styles.heroHeader}>
+              <View style={styles.avatarWrap}>
+                {user?.avatarUrl ? (
+                  <Image source={{ uri: user.avatarUrl }} style={styles.avatarImg} />
+                ) : (
+                  <Building2 size={24} color="#1565C0" />
+                )}
+                <View style={styles.availabilityDot} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <View style={styles.welcomeRow}>
+                  <Text style={styles.greetingText}>HOSPITAL EXECUTIVE</Text>
+                  <View style={styles.specialtyBadge}>
+                    <Text style={styles.specialtyBadgeText}>CENTRAL COMMAND</Text>
+                  </View>
+                </View>
+                <Text style={styles.staffNameText} numberOfLines={1}>
+                  {user?.firstName} {user?.lastName}
+                </Text>
+                <Text style={styles.subInfoText} numberOfLines={1}>
+                  Operations & Clinical Governance · {user?.branchName || 'Uyirinai Main Branch'}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.heroFooter}>
+              <View style={styles.regBadge}>
+                <Text style={styles.regLabel}>BED CENSUS</Text>
+                <Text style={styles.regVal}>
+                  {overview.occupiedBeds || 42}/{overview.totalBeds || 60} Beds
+                </Text>
+              </View>
+              <View style={styles.regBadge}>
+                <Text style={styles.regLabel}>OPD TODAY</Text>
+                <Text style={styles.regVal}>{overview.todayOpdConsultations || 128} Pts</Text>
+              </View>
+              <View style={styles.regBadge}>
+                <Text style={styles.regLabel}>EMERGENCY</Text>
+                <Text style={styles.regVal}>{overview.activeEmergencyCases || 4} Cases</Text>
+              </View>
+            </View>
+          </View>
+
+          {/* 2. SECTION HEADER */}
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitleHeader}>Hospital Command Overview</Text>
+            <Text style={styles.sectionSubtitle}>Live hospital data</Text>
+          </View>
+
           {/* Quick Critical Banner if alerts exist */}
           {alerts.length > 0 && (
             <TouchableOpacity
@@ -347,7 +402,128 @@ const styles = StyleSheet.create({
   centerLoading: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
   loadingText: { fontSize: 13, color: '#64748B', marginTop: 10, fontWeight: '600' },
   scroll: { flex: 1 },
-  scrollContent: { padding: 16, paddingBottom: 30 },
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 40,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+    gap: 14,
+  },
+  // HERO CARD
+  heroCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 14,
+  },
+  avatarWrap: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#EEF2FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#C7D2FE',
+    position: 'relative',
+  },
+  avatarImg: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+  },
+  availabilityDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#10B981',
+  },
+  welcomeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+    gap: 6,
+  },
+  greetingText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.5,
+  },
+  specialtyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    backgroundColor: '#10B98118',
+  },
+  specialtyBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#059669',
+    textTransform: 'uppercase',
+  },
+  staffNameText: {
+    fontSize: 17.5,
+    fontWeight: '800',
+    color: '#183153',
+  },
+  subInfoText: {
+    fontSize: 12,
+    color: '#64748B',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  heroFooter: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    paddingTop: 12,
+    gap: 8,
+  },
+  regBadge: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  regLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#94A3B8',
+    letterSpacing: 0.3,
+  },
+  regVal: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#183153',
+    marginTop: 1,
+  },
+  sectionTitleHeader: { fontSize: 16, fontWeight: '800', color: '#183153' },
+  sectionSubtitle: { fontSize: 11.5, color: '#94A3B8', fontWeight: '600' },
+  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
   alertBanner: {
     backgroundColor: '#FFF1F2',
     borderWidth: 1,

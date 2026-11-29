@@ -1,6 +1,4 @@
-import { Link } from 'expo-router';
-import { UyirinaiTheme } from '../../constants/theme';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,351 +6,928 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Modal,
   ActivityIndicator,
   Alert,
+  RefreshControl,
+  Pressable,
+  Modal,
 } from 'react-native';
+import { useRouter } from 'expo-router';
 import {
-  BedDouble,
-  Activity,
-  AlertCircle,
-  FileText,
-  CheckCircle2,
-  X,
-  Plus,
-  RefreshCw,
+  Search,
+  Users,
+  Filter,
   User,
+  Phone,
+  Calendar,
+  FileText,
   HeartPulse,
+  BedDouble,
+  ChevronRight,
+  AlertCircle,
+  X,
+  Stethoscope,
+  Pill,
 } from 'lucide-react-native';
-import { mobileApiClient } from '../../services/api';
+import { apiRequest } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
+import { UyirinaiTheme } from '../../constants/theme';
 
-export default function DoctorInpatientsScreen() {
+export default function DoctorPatientsScreen() {
+  const router = useRouter();
   const { user } = useAuth();
+
+  const [patients, setPatients] = useState<any[]>([]);
   const [inpatients, setInpatients] = useState<any[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterType, setFilterType] = useState<'ALL' | 'OPD' | 'IPD'>('ALL');
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
-  // Round Note Modal State
-  const [roundModalOpen, setRoundModalOpen] = useState(false);
-  const [selectedAdmission, setSelectedAdmission] = useState<any>(null);
-  const [progressNote, setProgressNote] = useState('');
-  const [diagnosisUpdate, setDiagnosisUpdate] = useState('');
-  const [treatmentPlanUpdate, setTreatmentPlanUpdate] = useState('');
-  const [followUpInstructions, setFollowUpInstructions] = useState('');
-  const [savingNote, setSavingNote] = useState(false);
+  // Admission Modal State
+  const [admitModalOpen, setAdmitModalOpen] = useState(false);
+  const [selectedPatientForAdmit, setSelectedPatientForAdmit] = useState<any | null>(null);
+  const [wards, setWards] = useState<any[]>([]);
+  const [beds, setBeds] = useState<any[]>([]);
+  const [selectedWardId, setSelectedWardId] = useState('');
+  const [selectedBedId, setSelectedBedId] = useState('');
+  const [initialDiagnosis, setInitialDiagnosis] = useState('');
+  const [admissionReason, setAdmissionReason] = useState('Consultant Inpatient Order');
+  const [admitting, setAdmitting] = useState(false);
+  const [loadingWards, setLoadingWards] = useState(false);
+  const [loadingBeds, setLoadingBeds] = useState(false);
 
-  const fetchInpatients = async () => {
-    setLoading(true);
-    setLoadError('');
+  const loadBedsForWard = async (wardId: string) => {
+    setSelectedWardId(wardId);
+    setSelectedBedId('');
+    setLoadingBeds(true);
     try {
-      const response = await mobileApiClient.doctor.getInpatients();
-      setInpatients(response.data ?? []);
-    } catch (error) {
-      setInpatients([]);
-      setLoadError(error instanceof Error ? error.message : 'Could not load inpatients.');
+      const res = await apiRequest<any[]>(`/wards/${encodeURIComponent(wardId)}/beds`);
+      const availableBeds = (Array.isArray(res?.data) ? res.data : []).filter(
+        (b) => b.status === 'AVAILABLE'
+      );
+      setBeds(availableBeds);
+      if (availableBeds.length > 0) {
+        setSelectedBedId(availableBeds[0].id);
+      }
+    } catch {
+      setBeds([]);
     } finally {
-      setLoading(false);
+      setLoadingBeds(false);
     }
   };
+
+  const handleOpenAdmitModal = async (patient: any) => {
+    setSelectedPatientForAdmit(patient);
+    setInitialDiagnosis('');
+    setAdmissionReason('Direct OPD Admission by Consultant');
+    setSelectedWardId('');
+    setSelectedBedId('');
+    setBeds([]);
+    setAdmitModalOpen(true);
+    setLoadingWards(true);
+    try {
+      const res = await apiRequest<any[]>('/wards');
+      const list = Array.isArray(res?.data) ? res.data : [];
+      setWards(list);
+      if (list.length > 0) {
+        setSelectedWardId(list[0].id);
+        void loadBedsForWard(list[0].id);
+      }
+    } catch {
+      setWards([]);
+    } finally {
+      setLoadingWards(false);
+    }
+  };
+
+  const handleConfirmAdmission = async () => {
+    if (!selectedPatientForAdmit || !selectedWardId || !selectedBedId) {
+      Alert.alert('Required', 'Please select both a Ward and an Available Bed.');
+      return;
+    }
+    if (!initialDiagnosis.trim()) {
+      Alert.alert('Required', 'Please enter a Provisional / Initial Diagnosis.');
+      return;
+    }
+
+    setAdmitting(true);
+    try {
+      const payload = {
+        patientId: selectedPatientForAdmit.id,
+        wardId: selectedWardId,
+        bedId: selectedBedId,
+        admittingDoctorId: user?.doctorProfileId,
+        admissionReason: admissionReason.trim() || 'Consultant Inpatient Order',
+        initialDiagnosis: initialDiagnosis.trim(),
+      };
+
+      const res = await apiRequest<any>('/wards/admit', {
+        method: 'POST',
+        body: payload,
+      });
+
+      // Update local state so patient immediately appears as IPD
+      setInpatients((prev) => [
+        {
+          id: res?.data?.id || `adm-${Date.now()}`,
+          patientId: selectedPatientForAdmit.id,
+          patient: selectedPatientForAdmit,
+          ward: wards.find((w) => w.id === selectedWardId),
+          bed: beds.find((b) => b.id === selectedBedId),
+        },
+        ...prev,
+      ]);
+
+      setAdmitModalOpen(false);
+      Alert.alert(
+        'Admission Confirmed',
+        `${selectedPatientForAdmit.firstName} ${selectedPatientForAdmit.lastName} has been admitted to Inpatient (IPD) care.`
+      );
+    } catch (err) {
+      Alert.alert(
+        'Admission Failed',
+        err instanceof Error ? err.message : 'Could not process admission.'
+      );
+    } finally {
+      setAdmitting(false);
+    }
+  };
+
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    setErrorMsg('');
+    try {
+      const [patientRes, inpatRes] = await Promise.all([
+        apiRequest<any[]>(
+          `/patients${searchQuery.trim() ? `?search=${encodeURIComponent(searchQuery.trim())}` : ''}`
+        ),
+        apiRequest<any[]>('/doctors/inpatients').catch(() => ({ data: [] })),
+      ]);
+
+      setPatients(Array.isArray(patientRes?.data) ? patientRes.data : []);
+      setInpatients(Array.isArray(inpatRes?.data) ? inpatRes.data : []);
+    } catch (err) {
+      if (!silent) {
+        setErrorMsg(err instanceof Error ? err.message : 'Could not load patient directory.');
+      }
+    } finally {
+      if (!silent) setLoading(false);
+      setRefreshing(false);
+    }
+  }, [searchQuery]);
 
   useEffect(() => {
-    void fetchInpatients();
-  }, []);
+    const timer = setTimeout(() => {
+      void loadData(false);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [loadData]);
 
-  const openRoundModal = (adm: any) => {
-    setSelectedAdmission(adm);
-    setProgressNote('');
-    setDiagnosisUpdate('');
-    setTreatmentPlanUpdate('');
-    setFollowUpInstructions('');
-    setRoundModalOpen(true);
+  const onRefresh = () => {
+    setRefreshing(true);
+    void loadData(true);
   };
 
-  const submitRoundNote = async () => {
-    if (!selectedAdmission || !progressNote.trim() || savingNote) return;
-    setSavingNote(true);
+  const admittedPatientIds = new Set(inpatients.map((ip) => ip.patientId || ip.patient?.id));
 
-    try {
-      await mobileApiClient.doctor.saveRound({
-        admissionId: selectedAdmission.id, progressNote,
-        diagnosisUpdate: diagnosisUpdate || undefined,
-        treatmentPlanUpdate: treatmentPlanUpdate || undefined,
-        followUpInstructions: followUpInstructions || undefined,
-      });
-      setRoundModalOpen(false);
-      await fetchInpatients();
-      Alert.alert('Round note saved', 'The progress note was recorded.');
-    } catch (error) {
-      Alert.alert('Round note could not be saved', error instanceof Error ? error.message : 'Try again.');
-    } finally {
-      setSavingNote(false);
-    }
+  const filteredPatients = patients.filter((p) => {
+    const isIPD = admittedPatientIds.has(p.id);
+    if (filterType === 'IPD' && !isIPD) return false;
+    if (filterType === 'OPD' && isIPD) return false;
+    return true;
+  });
+
+  const getAge = (dobString?: string) => {
+    if (!dobString) return 'Adult';
+    const birth = new Date(dobString);
+    const diff = Date.now() - birth.getTime();
+    const ageDate = new Date(diff);
+    return `${Math.abs(ageDate.getUTCFullYear() - 1970)} yrs`;
   };
-
-  const reviewNeededCount = inpatients.filter(
-    (p) => p.vitals?.[0]?.isAbnormal === true
-  ).length;
 
   return (
-    <ScrollView style={styles.container}>
-      {/* Ward Census Banner */}
-      <View style={styles.banner}>
-        <View style={styles.bannerHeader}>
-          <Text style={styles.bannerTitle}>Inpatient Ward Census</Text>
-          <TouchableOpacity onPress={fetchInpatients} style={styles.refreshBtn}>
-            <RefreshCw size={14} color="#FFFFFF" />
-            <Text style={styles.refreshText}>Refresh</Text>
-          </TouchableOpacity>
+    <View style={styles.container}>
+      {/* Search Header */}
+      <View style={styles.searchSection}>
+        <View style={styles.searchBar}>
+          <Search size={18} color="#94A3B8" />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search by Patient Name, UHID, Phone..."
+            placeholderTextColor="#94A3B8"
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          {searchQuery.length > 0 && (
+            <Pressable onPress={() => setSearchQuery('')}>
+              <X size={16} color="#94A3B8" />
+            </Pressable>
+          )}
         </View>
-        <Text style={styles.bannerSub}>
-          {inpatients.length} Admitted Patients Assigned to {user ? `Dr. ${user.firstName} ${user.lastName}` : 'Dr. K. Senthil Nathan'}
-        </Text>
 
-        <View style={styles.statsRow}>
-          <View style={styles.statBox}>
-            <Text style={styles.statNum}>{inpatients.length}</Text>
-            <Text style={styles.statLabel}>Total Inpatients</Text>
-          </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statNum}>{reviewNeededCount}</Text>
-            <Text style={styles.statLabel}>Review Needed</Text>
-          </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statNum}>
-              {inpatients.length - reviewNeededCount}
+        {/* Filter Pills */}
+        <View style={styles.filterRow}>
+          <Pressable
+            style={[styles.filterPill, filterType === 'ALL' && styles.activeFilterPill]}
+            onPress={() => setFilterType('ALL')}
+          >
+            <Text style={[styles.filterPillText, filterType === 'ALL' && styles.activeFilterPillText]}>
+              All Patients ({patients.length})
             </Text>
-            <Text style={styles.statLabel}>No abnormal vitals flagged</Text>
-          </View>
+          </Pressable>
+
+          <Pressable
+            style={[styles.filterPill, filterType === 'OPD' && styles.activeFilterPill]}
+            onPress={() => setFilterType('OPD')}
+          >
+            <Text style={[styles.filterPillText, filterType === 'OPD' && styles.activeFilterPillText]}>
+              Outpatients (OPD)
+            </Text>
+          </Pressable>
+
+          <Pressable
+            style={[styles.filterPill, filterType === 'IPD' && styles.activeFilterPill]}
+            onPress={() => setFilterType('IPD')}
+          >
+            <Text style={[styles.filterPillText, filterType === 'IPD' && styles.activeFilterPillText]}>
+              Admitted (IPD) ({inpatients.length})
+            </Text>
+          </Pressable>
         </View>
       </View>
 
-      {/* Inpatient Cards List */}
-      <View style={styles.list}>
-        {loading && <ActivityIndicator accessibilityLabel="Loading inpatients" />}
-        {!!loadError && <Text accessibilityRole="alert">{loadError}</Text>}
-        {!loading && !loadError && inpatients.length === 0 && <Text>No active inpatient assignments.</Text>}
-        {inpatients.map((adm) => {
-          const vital = adm.vitals?.[0];
-          const vitalsSummary = vital ? [
-            vital.systolicBp != null && vital.diastolicBp != null ? `BP ${vital.systolicBp}/${vital.diastolicBp}` : null,
-            vital.pulseRate != null ? `Pulse ${vital.pulseRate}` : null,
-            vital.oxygenSaturation != null ? `SpO₂ ${vital.oxygenSaturation}%` : null,
-          ].filter(Boolean).join(' · ') : '';
-          const patient = adm.patient || {};
-          const isReview = adm.vitals?.[0]?.isAbnormal === true;
-          const bedCode = adm.bed?.bedNumber || 'Bed-TBD';
-          const wardName = adm.ward?.name || 'Inpatient Ward';
+      {/* Patient List */}
+      <ScrollView
+        style={styles.listArea}
+        contentContainerStyle={styles.listContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            colors={[UyirinaiTheme.colors.primary]}
+          />
+        }
+      >
+        {loading && !refreshing ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator size="large" color={UyirinaiTheme.colors.primary} />
+            <Text style={styles.loadingText}>Searching patient records...</Text>
+          </View>
+        ) : errorMsg ? (
+          <View style={styles.centerBox}>
+            <AlertCircle size={36} color={UyirinaiTheme.colors.error} />
+            <Text style={styles.errorText}>{errorMsg}</Text>
+            <Pressable style={styles.retryBtn} onPress={() => void loadData()}>
+              <Text style={styles.retryBtnText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : filteredPatients.length === 0 ? (
+          <View style={styles.centerBox}>
+            <Users size={36} color="#94A3B8" />
+            <Text style={styles.emptyTitle}>No Patients Found</Text>
+            <Text style={styles.emptySubtitle}>
+              {searchQuery
+                ? 'No patient matched the given search criteria.'
+                : 'No patients found under this filter.'}
+            </Text>
+          </View>
+        ) : (
+          filteredPatients.map((patient) => {
+            const isIPD = admittedPatientIds.has(patient.id);
+            const fullName = `${patient.firstName} ${patient.lastName}`.trim();
+            const age = getAge(patient.dateOfBirth);
+            const bloodGroup = patient.bloodGroup?.replace('_', ' ') || 'N/A';
+            const allergies = Array.isArray(patient.allergies) ? patient.allergies : [];
 
-          return (
-            <View key={adm.id} style={styles.card}>
-              <View style={styles.cardRow}>
-                <View style={styles.bedBadge}>
-                  <BedDouble size={16} color="#1565C0" />
-                  <Text style={styles.bedText}>{bedCode}</Text>
-                  <Text style={styles.wardText}>• {wardName}</Text>
+            return (
+              <View key={patient.id} style={styles.patientCard}>
+                <View style={styles.cardHeader}>
+                  <View style={styles.avatarCircle}>
+                    <User size={20} color={UyirinaiTheme.colors.primary} />
+                  </View>
+
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.nameRow}>
+                      <Text style={styles.patientName} numberOfLines={1}>
+                        {fullName}
+                      </Text>
+                      <View
+                        style={[
+                          styles.admissionBadge,
+                          isIPD ? styles.ipdBadge : styles.opdBadge,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.admissionBadgeText,
+                            isIPD ? { color: '#B45309' } : { color: '#047857' },
+                          ]}
+                        >
+                          {isIPD ? 'INPATIENT (IPD)' : 'OUTPATIENT (OPD)'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.patientMeta}>
+                      UHID: {patient.uhid} · {patient.gender} · {age} · Blood: {bloodGroup}
+                    </Text>
+                  </View>
                 </View>
 
-                <View
-                  style={[
-                    styles.statusBadge,
-                    isReview ? styles.statusAlert : styles.statusOk,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.statusText,
-                      isReview ? styles.alertText : styles.okText,
-                    ]}
+                {allergies.length > 0 && (
+                  <View style={styles.allergyBanner}>
+                    <AlertCircle size={13} color="#DC2626" />
+                    <Text style={styles.allergyText} numberOfLines={1}>
+                      Allergies: {allergies.join(', ')}
+                    </Text>
+                  </View>
+                )}
+
+                <View style={styles.contactRow}>
+                  <Phone size={12} color="#64748B" />
+                  <Text style={styles.contactText}>
+                    {patient.phone || 'Phone not provided'} · Reg: {patient.createdAt?.slice(0, 10)}
+                  </Text>
+                </View>
+
+                {/* Actions */}
+                <View style={styles.cardActions}>
+                  <Pressable
+                    style={styles.actionBtnSecondary}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(doctor)/patient-history',
+                        params: { id: patient.id },
+                      } as any)
+                    }
                   >
-                    {isReview ? 'Review Needed' : 'Admitted'}
-                  </Text>
+                    <FileText size={13} color={UyirinaiTheme.colors.primary} />
+                    <Text style={styles.actionBtnSecondaryText}>Full EHR</Text>
+                  </Pressable>
+
+                  {!isIPD && (
+                    <Pressable
+                      style={styles.actionBtnAdmit}
+                      onPress={() => void handleOpenAdmitModal(patient)}
+                    >
+                      <BedDouble size={13} color="#D97706" />
+                      <Text style={styles.actionBtnAdmitText}>Admit</Text>
+                    </Pressable>
+                  )}
+
+                  <Pressable
+                    style={styles.actionBtnSecondary}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(doctor)/prescriptions',
+                        params: {
+                          patientId: patient.id,
+                          patientName: fullName,
+                          uhid: patient.uhid,
+                        },
+                      } as any)
+                    }
+                  >
+                    <Pill size={13} color="#DB2777" />
+                    <Text style={[styles.actionBtnSecondaryText, { color: '#DB2777' }]}>
+                      Prescribe
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    style={styles.actionBtnPrimary}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(doctor)/consultations',
+                        params: {
+                          patientId: patient.id,
+                          patientName: fullName,
+                          uhid: patient.uhid,
+                        },
+                      } as any)
+                    }
+                  >
+                    <Stethoscope size={13} color="#FFFFFF" />
+                    <Text style={styles.actionBtnPrimaryText}>Consult</Text>
+                  </Pressable>
                 </View>
               </View>
+            );
+          })
+        )}
+      </ScrollView>
 
-              <Text style={styles.patientName}>
-                {patient.firstName} {patient.lastName}
-                <Text style={styles.patientSubMeta}>
-                  {' '}
-                  ({patient.gender === 'FEMALE' ? 'F' : 'M'}, UHID: {patient.uhid})
-                </Text>
-              </Text>
-
-              <Text style={styles.diagnosis}>
-                <Text style={styles.boldLabel}>Diagnosis: </Text>
-                {adm.initialDiagnosis}
-              </Text>
-
-              {vitalsSummary && (
-                <View style={styles.vitalsBox}>
-                  <Activity size={14} color="#1565C0" />
-                  <Text style={styles.vitalsText}>{vitalsSummary}</Text>
-                </View>
-              )}
-
-              {!!patient.id && <Link href={{ pathname: '/(doctor)/patient-history', params: { id: patient.id } }}
-                style={styles.historyLink}>View patient history</Link>}
-              {adm.latestProgressNote && (
-                <View style={styles.noteBox}>
-                  <FileText size={13} color="#475569" />
-                  <Text style={styles.noteText} numberOfLines={2}>
-                    <Text style={styles.boldLabel}>Latest Note: </Text>
-                    {adm.latestProgressNote}
+      {/* ADMIT TO WARD MODAL */}
+      {selectedPatientForAdmit && (
+        <Modal
+          visible={admitModalOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setAdmitModalOpen(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>Admit to Inpatient (IPD) Ward</Text>
+                  <Text style={styles.modalSubtitle}>
+                    {selectedPatientForAdmit.firstName} {selectedPatientForAdmit.lastName} · UHID: {selectedPatientForAdmit.uhid}
                   </Text>
                 </View>
-              )}
+                <Pressable onPress={() => setAdmitModalOpen(false)} style={{ padding: 4 }}>
+                  <X size={20} color="#64748B" />
+                </Pressable>
+              </View>
 
-              <View style={styles.actionRow}>
-                <TouchableOpacity
-                  style={styles.roundBtn}
-                  onPress={() => openRoundModal(adm)}
+              <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
+                {/* Select Ward */}
+                <View style={styles.modalInputGroup}>
+                  <Text style={styles.modalInputLabel}>
+                    Select Inpatient Ward <Text style={{ color: '#EF4444' }}>*</Text>
+                  </Text>
+                  {loadingWards ? (
+                    <ActivityIndicator color={UyirinaiTheme.colors.primary} />
+                  ) : (
+                    <View style={styles.pickerChipsRow}>
+                      {wards.map((w) => (
+                        <Pressable
+                          key={w.id}
+                          style={[
+                            styles.chipBtn,
+                            selectedWardId === w.id && styles.chipBtnActive,
+                          ]}
+                          onPress={() => void loadBedsForWard(w.id)}
+                        >
+                          <Text
+                            style={[
+                              styles.chipBtnText,
+                              selectedWardId === w.id && styles.chipBtnTextActive,
+                            ]}
+                          >
+                            {w.name} ({w.availableBeds ?? 0} free)
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {/* Select Bed */}
+                <View style={styles.modalInputGroup}>
+                  <Text style={styles.modalInputLabel}>
+                    Select Available Bed <Text style={{ color: '#EF4444' }}>*</Text>
+                  </Text>
+                  {loadingBeds ? (
+                    <ActivityIndicator color={UyirinaiTheme.colors.primary} />
+                  ) : beds.length === 0 ? (
+                    <Text style={{ fontSize: 12, color: '#DC2626', marginVertical: 4 }}>
+                      No available beds in this ward. Please select another ward.
+                    </Text>
+                  ) : (
+                    <View style={styles.pickerChipsRow}>
+                      {beds.map((b) => (
+                        <Pressable
+                          key={b.id}
+                          style={[
+                            styles.chipBtn,
+                            selectedBedId === b.id && styles.chipBtnActive,
+                          ]}
+                          onPress={() => setSelectedBedId(b.id)}
+                        >
+                          <Text
+                            style={[
+                              styles.chipBtnText,
+                              selectedBedId === b.id && styles.chipBtnTextActive,
+                            ]}
+                          >
+                            Bed {b.bedNumber} ({b.type})
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {/* Provisional Diagnosis */}
+                <View style={styles.modalInputGroup}>
+                  <Text style={styles.modalInputLabel}>
+                    Provisional / Initial Diagnosis <Text style={{ color: '#EF4444' }}>*</Text>
+                  </Text>
+                  <TextInput
+                    style={styles.modalTextInput}
+                    placeholder="e.g. Acute coronary syndrome / Severe pneumonia"
+                    placeholderTextColor="#94A3B8"
+                    value={initialDiagnosis}
+                    onChangeText={setInitialDiagnosis}
+                  />
+                </View>
+
+                {/* Admission Reason */}
+                <View style={styles.modalInputGroup}>
+                  <Text style={styles.modalInputLabel}>Admission Directive / Reason</Text>
+                  <TextInput
+                    style={[styles.modalTextInput, { minHeight: 48 }]}
+                    multiline
+                    placeholder="Clinical reason for hospital admission..."
+                    placeholderTextColor="#94A3B8"
+                    value={admissionReason}
+                    onChangeText={setAdmissionReason}
+                  />
+                </View>
+              </ScrollView>
+
+              <View style={styles.modalFooter}>
+                <Pressable
+                  style={styles.modalCancelBtn}
+                  onPress={() => setAdmitModalOpen(false)}
                 >
-                  <HeartPulse size={16} color="#FFFFFF" />
-                  <Text style={styles.roundBtnText}>Record Daily Round Note</Text>
-                </TouchableOpacity>
+                  <Text style={styles.modalCancelText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.modalConfirmBtn}
+                  onPress={handleConfirmAdmission}
+                  disabled={admitting}
+                >
+                  {admitting ? (
+                    <ActivityIndicator color="#FFFFFF" size="small" />
+                  ) : (
+                    <>
+                      <BedDouble size={14} color="#FFFFFF" />
+                      <Text style={styles.modalConfirmText}>Confirm Admission</Text>
+                    </>
+                  )}
+                </Pressable>
               </View>
             </View>
-          );
-        })}
-      </View>
-
-      {/* DAILY ROUND PROGRESS NOTE MODAL */}
-      <Modal visible={roundModalOpen} animationType="slide" transparent={false}>
-        <View style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <View>
-              <Text style={styles.modalHeaderTitle}>
-                Doctor Round Note: {selectedAdmission?.patient?.firstName} {selectedAdmission?.patient?.lastName}
-              </Text>
-              <Text style={styles.modalHeaderSub}>
-                {selectedAdmission?.bed?.bedNumber} • {selectedAdmission?.ward?.name}
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={() => setRoundModalOpen(false)}
-              style={styles.closeBtn}
-            >
-              <X size={22} color="#FFFFFF" />
-            </TouchableOpacity>
           </View>
-
-          <ScrollView style={styles.modalScroll}>
-            <View style={styles.formPadding}>
-              <Text style={styles.inputLabel}>
-                Clinical Observation & Progress Findings *
-              </Text>
-              <TextInput
-                style={[styles.modalInput, styles.textArea]}
-                value={progressNote}
-                onChangeText={setProgressNote}
-                multiline
-                placeholder="Physical examination, subjective complaints, hemodynamic stability..."
-              />
-
-              <Text style={styles.inputLabel}>Updated Diagnosis (Optional)</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={diagnosisUpdate}
-                onChangeText={setDiagnosisUpdate}
-                placeholder="e.g. Post PTCA Day 2 - stable rhythm"
-              />
-
-              <Text style={styles.inputLabel}>
-                Treatment Plan & Medication Directives
-              </Text>
-              <TextInput
-                style={[styles.modalInput, styles.textArea]}
-                value={treatmentPlanUpdate}
-                onChangeText={setTreatmentPlanUpdate}
-                multiline
-                placeholder="Updates to IV fluids, oral drugs, diet, mobilization..."
-              />
-
-              <Text style={styles.inputLabel}>Nursing Handover Instructions</Text>
-              <TextInput
-                style={[styles.modalInput, styles.textArea]}
-                value={followUpInstructions}
-                onChangeText={setFollowUpInstructions}
-                multiline
-                placeholder="Instructions for shift nurse, critical escalation parameters..."
-              />
-            </View>
-          </ScrollView>
-
-          <View style={styles.modalFooter}>
-            <TouchableOpacity
-              style={styles.saveNoteBtn}
-              onPress={submitRoundNote}
-              disabled={savingNote}
-            >
-              {savingNote ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <>
-                  <CheckCircle2 size={18} color="#FFFFFF" />
-                  <Text style={styles.saveNoteBtnText}>
-                    Sign & Save Doctor Round Note
-                  </Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-    </ScrollView>
+        </Modal>
+      )}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  historyLink: { color: UyirinaiTheme.colors.primary, fontWeight: '700', paddingVertical: 8 },
-  container: { flex: 1, backgroundColor: '#F8FAFC' },
-  banner: { backgroundColor: UyirinaiTheme.colors.primary, padding: 20, borderBottomLeftRadius: 20, borderBottomRightRadius: 20 },
-  bannerHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  bannerTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700' },
-  refreshBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#183153', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, gap: 4 },
-  refreshText: { color: '#FFFFFF', fontSize: 11, fontWeight: '600' },
-  bannerSub: { color: '#BFDBFE', fontSize: 12, marginTop: 4 },
-  statsRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 16 },
-  statBox: { backgroundColor: 'rgba(255,255,255,0.12)', flex: 1, marginHorizontal: 4, padding: 10, borderRadius: 10, alignItems: 'center' },
-  statNum: { color: '#FFFFFF', fontSize: 20, fontWeight: '800' },
-  statLabel: { color: '#E8F1FC', fontSize: 11, marginTop: 2 },
-  list: { padding: 16 },
-  card: { backgroundColor: '#FFFFFF', padding: 16, borderRadius: 12, marginBottom: 14, shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 6, elevation: 2 },
-  cardRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  bedBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#E8F1FC', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 },
-  bedText: { color: UyirinaiTheme.colors.primary, fontSize: 13, fontWeight: '800', marginLeft: 6 },
-  wardText: { color: UyirinaiTheme.colors.primary, fontSize: 11, marginLeft: 4 },
-  statusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
-  statusOk: { backgroundColor: '#DCFCE7' },
-  statusAlert: { backgroundColor: '#E8F1FC' },
-  statusText: { fontSize: 11, fontWeight: '600' },
-  okText: { color: '#183153' },
-  alertText: { color: '#DC2626' },
-  patientName: { fontSize: 16, fontWeight: '700', color: '#183153', marginTop: 2 },
-  patientSubMeta: { fontSize: 12, color: '#64748B', fontWeight: '400' },
-  diagnosis: { fontSize: 13, color: '#475569', marginTop: 4 },
-  boldLabel: { fontWeight: '700', color: '#183153' },
-  vitalsBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F1F5F9', padding: 8, borderRadius: 8, marginTop: 10 },
-  vitalsText: { fontSize: 12, color: '#475569', fontWeight: '500', marginLeft: 6 },
-  noteBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F8FAFC', padding: 8, borderRadius: 8, marginTop: 8, borderWidth: 1, borderColor: '#E2E8F0', gap: 6 },
-  noteText: { fontSize: 12, color: '#475569', flex: 1 },
-  actionRow: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9' },
-  roundBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: UyirinaiTheme.colors.primary, paddingVertical: 10, borderRadius: 8, gap: 6 },
-  roundBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  container: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+  },
+  searchSection: {
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    gap: 10,
+  },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    height: 40,
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: '#0F172A',
+  },
+  filterRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  filterPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+  },
+  activeFilterPill: {
+    backgroundColor: UyirinaiTheme.colors.primary,
+  },
+  filterPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  activeFilterPillText: {
+    color: '#FFFFFF',
+  },
+  listArea: {
+    flex: 1,
+  },
+  listContent: {
+    padding: 16,
+    gap: 12,
+  },
+  patientCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.03,
+    shadowRadius: 3,
+    elevation: 1,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  avatarCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#EEF2FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: UyirinaiTheme.colors.primaryLight,
+  },
+  nameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  patientName: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: UyirinaiTheme.colors.textPrimary,
+    flex: 1,
+  },
+  admissionBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  ipdBadge: {
+    backgroundColor: '#FEF3C7',
+  },
+  opdBadge: {
+    backgroundColor: '#DCFCE7',
+  },
+  admissionBadgeText: {
+    fontSize: 8.5,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+  },
+  patientMeta: {
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  allergyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FEF2F2',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: '#FEE2E2',
+  },
+  allergyText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#DC2626',
+    flex: 1,
+  },
+  contactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  contactText: {
+    fontSize: 11,
+    color: '#94A3B8',
+    fontWeight: '500',
+  },
+  cardActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F8FAFC',
+    paddingTop: 10,
+  },
+  actionBtnSecondary: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  actionBtnSecondaryText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: UyirinaiTheme.colors.primary,
+  },
+  actionBtnAdmit: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  actionBtnAdmitText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  actionBtnPrimary: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: UyirinaiTheme.colors.primary,
+  },
+  actionBtnPrimaryText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
 
-  // Modal Styles
-  modalContainer: { flex: 1, backgroundColor: '#F8FAFC' },
-  modalHeader: { backgroundColor: UyirinaiTheme.colors.primary, paddingHorizontal: 16, paddingVertical: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  modalHeaderTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
-  modalHeaderSub: { color: '#BFDBFE', fontSize: 12, marginTop: 2 },
-  closeBtn: { padding: 4 },
-  modalScroll: { flex: 1 },
-  formPadding: { padding: 16 },
-  inputLabel: { fontSize: 13, fontWeight: '700', color: '#183153', marginTop: 12, marginBottom: 6 },
-  modalInput: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#183153' },
-  textArea: { minHeight: 70, textAlignVertical: 'top' },
-  modalFooter: { backgroundColor: '#FFFFFF', padding: 16, borderTopWidth: 1, borderTopColor: '#E2E8F0' },
-  saveNoteBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: UyirinaiTheme.colors.primary, paddingVertical: 14, borderRadius: 10, gap: 8 },
-  saveNoteBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  // Modal strictly constrained to mobile viewport
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 440,
+    alignSelf: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 16,
+    maxHeight: '85%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    marginBottom: 10,
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: UyirinaiTheme.colors.textPrimary,
+  },
+  modalSubtitle: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  modalInputGroup: {
+    marginBottom: 12,
+    gap: 4,
+  },
+  modalInputLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  modalTextInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 12.5,
+    color: '#0F172A',
+  },
+  pickerChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  chipBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  chipBtnActive: {
+    backgroundColor: UyirinaiTheme.colors.primary,
+    borderColor: UyirinaiTheme.colors.primary,
+  },
+  chipBtnText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  chipBtnTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  modalFooter: {
+    flexDirection: 'row',
+    gap: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    paddingTop: 10,
+    marginTop: 8,
+  },
+  modalCancelBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+  },
+  modalCancelText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  modalConfirmBtn: {
+    flex: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 8,
+    backgroundColor: '#D97706',
+  },
+  modalConfirmText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+
+  // Center States
+  centerBox: {
+    padding: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  loadingText: {
+    fontSize: 13,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  errorText: {
+    fontSize: 13,
+    color: UyirinaiTheme.colors.error,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    marginTop: 8,
+    backgroundColor: UyirinaiTheme.colors.primary,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  retryBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: UyirinaiTheme.colors.textPrimary,
+  },
+  emptySubtitle: {
+    fontSize: 12,
+    color: '#64748B',
+    textAlign: 'center',
+  },
 });
-

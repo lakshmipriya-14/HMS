@@ -95,6 +95,29 @@ export class DoctorsController {
     };
   }
 
+  @Patch('me/photo')
+  @Roles(Role.DOCTOR)
+  @ApiOperation({ summary: 'Update profile photo for the signed-in doctor' })
+  async photo(@CurrentUser() actor: AuthUserDto, @Body('photo') photo: string) {
+    return { message: 'Photo updated', data: await this.service.updatePhoto(actor, photo) };
+  }
+
+  @Patch('me/contact')
+  @Roles(Role.DOCTOR)
+  @ApiOperation({ summary: 'Update contact details and practice settings for the signed-in doctor' })
+  async updateContact(
+    @CurrentUser() actor: AuthUserDto,
+    @Body()
+    body: {
+      phone?: string;
+      email?: string;
+      consultationFee?: number;
+      bio?: string;
+    }
+  ) {
+    return { message: 'Contact details updated', data: await this.service.updateContact(actor, body) };
+  }
+
   @Get('me/workspace')
   @Roles(Role.DOCTOR)
   @ApiOperation({ summary: 'Read the signed-in doctor profile, schedule and permitted statistics' })

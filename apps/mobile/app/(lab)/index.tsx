@@ -10,6 +10,7 @@ import {
   Alert,
   ActivityIndicator,
   RefreshControl,
+  Image,
 } from 'react-native';
 import {
   FlaskConical,
@@ -490,83 +491,118 @@ export default function LabWorklistScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Top Header */}
-      <View style={styles.topHeader}>
-        <View style={styles.headerTitleRow}>
-          <View style={styles.headerIconBox}>
-            <FlaskConical size={22} color="#1565C0" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle}>Central LIMS & Pathology</Text>
-            <Text style={styles.headerSub}>Phlebotomy, Specimen Accessioning & Diagnostic Release</Text>
-          </View>
-          <View style={styles.nablBadge}>
-            <Award size={12} color="#1565C0" />
-            <Text style={styles.nablText}>NABL ISO-15189</Text>
-          </View>
-        </View>
-
-        {/* Search Bar */}
-        <View style={styles.searchBox}>
-          <Search size={16} color="#94A3B8" />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search by Patient UHID, Name, or Order #"
-            placeholderTextColor="#94A3B8"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-          {searchQuery ? (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <X size={16} color="#64748B" />
-            </TouchableOpacity>
-          ) : null}
-        </View>
-
-        {/* Departmental Tabs */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.deptTabsRow}>
-          {(['Hematology', 'Biochemistry', 'Clinical Pathology', 'Microbiology'] as LabDepartment[]).map((dept) => {
-            const isActive = selectedDept === dept;
-            return (
-              <TouchableOpacity
-                key={dept}
-                style={[styles.deptTab, isActive && styles.deptTabActive]}
-                onPress={() => setSelectedDept(dept)}
-              >
-                <Text style={[styles.deptTabText, isActive && styles.deptTabTextActive]}>{dept}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-
-        {/* Filter Chips */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsRow}>
-          {[
-            { key: 'ALL', label: 'All Orders' },
-            { key: 'PENDING_COLLECTION', label: 'Pending Collection' },
-            { key: 'IN_PROCESSING', label: 'In Processing' },
-            { key: 'RESULTS_READY', label: 'Results Ready' },
-            { key: 'AUTHORIZED', label: 'Authorized' },
-          ].map((chip) => {
-            const isActive = selectedFilter === chip.key;
-            return (
-              <TouchableOpacity
-                key={chip.key}
-                style={[styles.chip, isActive && styles.chipActive]}
-                onPress={() => setSelectedFilter(chip.key as LabFilter)}
-              >
-                <Text style={[styles.chipText, isActive && styles.chipTextActive]}>{chip.label}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-      </View>
-
-      {/* Orders Worklist */}
       <ScrollView
         style={styles.orderList}
+        contentContainerStyle={styles.contentContainer}
+        showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#1565C0']} />}
       >
+        {/* 1. LAB HERO CARD */}
+        <View style={styles.heroCard}>
+          <View style={styles.heroHeader}>
+            <View style={styles.avatarWrap}>
+              {user?.avatarUrl ? (
+                <Image source={{ uri: user.avatarUrl }} style={styles.avatarImg} />
+              ) : (
+                <FlaskConical size={24} color="#1565C0" />
+              )}
+              <View style={styles.availabilityDot} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={styles.welcomeRow}>
+                <Text style={styles.greetingText}>LAB TECH ON DUTY</Text>
+                <View style={styles.specialtyBadge}>
+                  <Text style={styles.specialtyBadgeText}>PATHOLOGY & BIOCHEM</Text>
+                </View>
+              </View>
+              <Text style={styles.staffNameText} numberOfLines={1}>
+                {user?.firstName} {user?.lastName}
+              </Text>
+              <Text style={styles.subInfoText} numberOfLines={1}>
+                Diagnostic Pathology & Accessioning · {user?.branchName || 'Uyirinai Main Branch'}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.heroFooter}>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>NABL</Text>
+              <Text style={styles.regVal}>LAB-TN-882</Text>
+            </View>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>STATION</Text>
+              <Text style={styles.regVal}>Stat Lab 02</Text>
+            </View>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>QC</Text>
+              <Text style={styles.regVal}>Calibrated Daily</Text>
+            </View>
+          </View>
+        </View>
+
+        {/* 2. SECTION HEADER */}
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Laboratory Overview</Text>
+          <Text style={styles.sectionSubtitle}>Live hospital data</Text>
+        </View>
+
+        {/* Filters & Search Card */}
+        <View style={styles.filterCard}>
+          {/* Search Bar */}
+          <View style={styles.searchBox}>
+            <Search size={16} color="#94A3B8" />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search by Patient UHID, Name, or Order #"
+              placeholderTextColor="#94A3B8"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+            {searchQuery ? (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <X size={16} color="#64748B" />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {/* Departmental Tabs */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.deptTabsRow}>
+            {(['Hematology', 'Biochemistry', 'Clinical Pathology', 'Microbiology'] as LabDepartment[]).map((dept) => {
+              const isActive = selectedDept === dept;
+              return (
+                <TouchableOpacity
+                  key={dept}
+                  style={[styles.deptTab, isActive && styles.deptTabActive]}
+                  onPress={() => setSelectedDept(dept)}
+                >
+                  <Text style={[styles.deptTabText, isActive && styles.deptTabTextActive]}>{dept}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {/* Filter Chips */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsRow}>
+            {[
+              { key: 'ALL', label: 'All Orders' },
+              { key: 'PENDING_COLLECTION', label: 'Pending Collection' },
+              { key: 'IN_PROCESSING', label: 'In Processing' },
+              { key: 'RESULTS_READY', label: 'Results Ready' },
+              { key: 'AUTHORIZED', label: 'Authorized' },
+            ].map((chip) => {
+              const isActive = selectedFilter === chip.key;
+              return (
+                <TouchableOpacity
+                  key={chip.key}
+                  style={[styles.chip, isActive && styles.chipActive]}
+                  onPress={() => setSelectedFilter(chip.key as LabFilter)}
+                >
+                  <Text style={[styles.chipText, isActive && styles.chipTextActive]}>{chip.label}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
         {worklistError ? (
           <Text accessibilityRole="button" onPress={loadWorklist} style={styles.loadingText}>Could not load the worklist. Tap to retry.</Text>
         ) : loading && !refreshing ? (
@@ -1188,6 +1224,136 @@ function formatStatusLabel(status: string) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
+  orderList: { flex: 1 },
+  contentContainer: {
+    padding: 16,
+    paddingBottom: 40,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+    gap: 14,
+  },
+  // HERO CARD
+  heroCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 14,
+  },
+  avatarWrap: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#EEF2FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#C7D2FE',
+    position: 'relative',
+  },
+  avatarImg: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+  },
+  availabilityDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#10B981',
+  },
+  welcomeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+    gap: 6,
+  },
+  greetingText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.5,
+  },
+  specialtyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    backgroundColor: '#10B98118',
+  },
+  specialtyBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#059669',
+    textTransform: 'uppercase',
+  },
+  staffNameText: {
+    fontSize: 17.5,
+    fontWeight: '800',
+    color: '#183153',
+  },
+  subInfoText: {
+    fontSize: 12,
+    color: '#64748B',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  heroFooter: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    paddingTop: 12,
+    gap: 8,
+  },
+  regBadge: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  regLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#94A3B8',
+    letterSpacing: 0.3,
+  },
+  regVal: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#183153',
+    marginTop: 1,
+  },
+  sectionTitle: { fontSize: 16, fontWeight: '800', color: '#183153' },
+  sectionSubtitle: { fontSize: 11.5, color: '#94A3B8', fontWeight: '600' },
+  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
+  filterCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
   topHeader: { backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', paddingHorizontal: 16, paddingTop: 12, paddingBottom: 8 },
   headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
   headerIconBox: { width: 38, height: 38, borderRadius: 10, backgroundColor: '#E8F1FC', alignItems: 'center', justifyContent: 'center' },
@@ -1282,7 +1448,16 @@ const styles = StyleSheet.create({
 
   // Modal Styles
   modalOverlay: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.6)', justifyContent: 'flex-end' },
-  modalCard: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 20, borderTopRightRadius: 20, maxHeight: '85%', paddingBottom: 20 },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '85%',
+    paddingBottom: 20,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+  },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
   modalTitle: { fontSize: 16, fontWeight: '800', color: '#183153' },
   modalSubtitle: { fontSize: 11, color: '#64748B', marginTop: 2 },

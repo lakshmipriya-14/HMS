@@ -6,6 +6,8 @@ import { Platform } from 'react-native';
 import { UyirinaiTheme } from '../../constants/theme';
 import { HeaderBackButton } from '../../components/ui/HeaderBackButton';
 
+import { StaffHeaderRight } from '../../components/StaffHeaderRight';
+
 export default function NurseTabsLayout() {
   const bottomInset = Platform.OS === 'web' ? 10 : 12;
   const tabHeight = Platform.OS === 'web' ? 64 : 70;
@@ -18,6 +20,12 @@ export default function NurseTabsLayout() {
           headerStyle: { backgroundColor: UyirinaiTheme.colors.white },
           headerTintColor: UyirinaiTheme.colors.textPrimary,
           headerTitleStyle: { fontWeight: '700', fontSize: 17, color: UyirinaiTheme.colors.textPrimary },
+          headerRight: () => (
+            <StaffHeaderRight
+              notificationsRoute="/(nurse)/notifications"
+              profileRoute="/(nurse)/profile"
+            />
+          ),
           tabBarActiveTintColor: UyirinaiTheme.colors.primary,
           tabBarInactiveTintColor: UyirinaiTheme.colors.textMuted,
           tabBarStyle: {

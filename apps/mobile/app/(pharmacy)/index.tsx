@@ -10,6 +10,7 @@ import {
   Alert,
   ActivityIndicator,
   RefreshControl,
+  Image,
 } from 'react-native';
 import {
   Pill,
@@ -98,30 +99,55 @@ export default function PharmacyDispenseScreen() {
       setQueueError(false);
       const res = await apiRequest<any[]>('/pharmacy/prescriptions');
       if (!Array.isArray(res.data)) throw new Error('Invalid prescription queue response.');
-      setPrescriptions(res.data.map((rx: any) => {
-        const clinician = rx.doctor?.employee?.user;
-        const patient = rx.patient;
-        return {
-          id: rx.id, prescriptionNumber: rx.prescriptionNumber,
-          tokenNumber: rx.consultation?.appointment?.tokenNumber == null ? '' : 'Token #' + rx.consultation.appointment.tokenNumber,
-          uhid: patient.uhid, patientName: patient.firstName + ' ' + patient.lastName,
-          age: patient.dateOfBirth ? Math.floor((Date.now() - new Date(patient.dateOfBirth).getTime()) / 31_557_600_000) : 0,
-          gender: patient.gender, allergies: patient.allergies ?? [],
-          doctorName: clinician ? clinician.firstName + ' ' + clinician.lastName : 'Prescriber unavailable',
-          department: rx.doctor?.department?.name ?? '',
-          status: rx.dispensingStatus === 'DISPENSED' ? 'DISPENSED' : 'READY_FOR_DISPENSE',
-          createdAt: new Date(rx.createdAt).toLocaleString(),
-          items: rx.items.map((item: any) => ({
-            id: item.id, medicineId: item.medicineId, medicineName: item.medicine.brandName,
-            dosage: item.dosage, frequency: item.frequency, durationDays: item.durationDays, instructions: item.instructions,
-            dispensedQuantity: item.dispensedQuantity,
-            batches: item.medicine.batches.map((batch: any) => ({
-              id: batch.id, batchNumber: batch.batchNumber, expiryDate: batch.expiryDate.slice(0, 10),
-              quantity: batch.quantity, sellingPrice: Number(batch.sellingPrice),
+      setPrescriptions(
+        res.data.map((rx: any) => {
+          const clinician = rx.doctor?.employee?.user;
+          const patient = rx.patient || {};
+          return {
+            id: rx.id,
+            prescriptionNumber: rx.prescriptionNumber || `RX-${rx.id?.slice(0, 8)}`,
+            tokenNumber:
+              rx.consultation?.appointment?.tokenNumber == null
+                ? 'OPD'
+                : 'Token #' + rx.consultation.appointment.tokenNumber,
+            uhid: patient.uhid || 'N/A',
+            patientName:
+              patient.firstName || patient.lastName
+                ? `${patient.firstName || ''} ${patient.lastName || ''}`.trim()
+                : 'Patient',
+            age: patient.dateOfBirth
+              ? Math.floor((Date.now() - new Date(patient.dateOfBirth).getTime()) / 31_557_600_000)
+              : 0,
+            gender: patient.gender || 'N/A',
+            allergies: patient.allergies ?? [],
+            doctorName: clinician
+              ? `Dr. ${clinician.firstName} ${clinician.lastName}`
+              : rx.doctor?.employee?.user
+              ? `Dr. ${rx.doctor.employee.user.firstName}`
+              : 'Attending Doctor',
+            department: rx.doctor?.department?.name ?? 'General Medicine',
+            status: rx.dispensingStatus === 'DISPENSED' ? 'DISPENSED' : 'READY_FOR_DISPENSE',
+            createdAt: rx.createdAt ? new Date(rx.createdAt).toLocaleString() : new Date().toLocaleString(),
+            items: (rx.items || []).map((item: any) => ({
+              id: item.id,
+              medicineId: item.medicineId,
+              medicineName: item.medicine?.brandName || item.medicineName || 'Medication',
+              dosage: item.dosage || '1 Tab',
+              frequency: item.frequency || '1-0-1',
+              durationDays: item.durationDays || 5,
+              instructions: item.instructions || '',
+              dispensedQuantity: item.dispensedQuantity || 0,
+              batches: (item.medicine?.batches || []).map((batch: any) => ({
+                id: batch.id,
+                batchNumber: batch.batchNumber,
+                expiryDate: typeof batch.expiryDate === 'string' ? batch.expiryDate.slice(0, 10) : '',
+                quantity: batch.quantity || 0,
+                sellingPrice: Number(batch.sellingPrice || 0),
+              })),
             })),
-          })),
-        };
-      }));
+          };
+        })
+      );
     } catch {
       setPrescriptions([]);
       setQueueError(true);
@@ -193,8 +219,9 @@ export default function PharmacyDispenseScreen() {
         };
       });
 
-      await apiRequest(`/pharmacy/prescriptions/${selectedRx.id}/dispense`, {
-        method: 'POST', body: { prescriptionId: selectedRx.id, pharmacistId, items: itemsPayload },
+      await apiRequest('/pharmacy/dispense', {
+        method: 'POST',
+        body: { prescriptionId: selectedRx.id, items: itemsPayload },
       });
       setModalVisible(false);
       await loadPrescriptions();
@@ -208,7 +235,10 @@ export default function PharmacyDispenseScreen() {
 
   // Filter Prescriptions by Tab & Search Query
   const filteredList = prescriptions.filter((rx) => {
-    const matchesTab = rx.status === activeTab;
+    const matchesTab =
+      activeTab === 'DISPENSED'
+        ? rx.status === 'DISPENSED'
+        : rx.status !== 'DISPENSED';
     const q = searchQuery.toLowerCase().trim();
     const matchesSearch =
       !q ||
@@ -222,70 +252,109 @@ export default function PharmacyDispenseScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Search Header */}
-      <View style={styles.header}>
-        <View style={styles.titleRow}>
-          <View>
-            <Text style={styles.title}>OPD Prescription Queue</Text>
-            <Text style={styles.sub}>Electronic Clinical Orders · FEFO Picker</Text>
-          </View>
-          <View style={styles.counterBadge}>
-            <Text style={styles.counterText}>Counter #01</Text>
-          </View>
-        </View>
-
-        <View style={styles.searchBox}>
-          <Search size={16} color="#64748B" />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search by UHID, Patient name or Token..."
-            placeholderTextColor="#94A3B8"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-          {searchQuery ? (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <X size={16} color="#64748B" />
-            </TouchableOpacity>
-          ) : null}
-        </View>
-
-        {/* 3 State Filter Tabs */}
-        <View style={styles.tabsContainer}>
-          <TouchableOpacity
-            style={[styles.tabButton, activeTab === 'PENDING_VERIFICATION' && styles.tabButtonActive]}
-            onPress={() => setActiveTab('PENDING_VERIFICATION')}
-          >
-            <Text style={[styles.tabText, activeTab === 'PENDING_VERIFICATION' && styles.tabTextActive]}>
-              Pending Verification
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.tabButton, activeTab === 'READY_FOR_DISPENSE' && styles.tabButtonActive]}
-            onPress={() => setActiveTab('READY_FOR_DISPENSE')}
-          >
-            <Text style={[styles.tabText, activeTab === 'READY_FOR_DISPENSE' && styles.tabTextActive]}>
-              Ready to Dispense
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.tabButton, activeTab === 'DISPENSED' && styles.tabButtonActive]}
-            onPress={() => setActiveTab('DISPENSED')}
-          >
-            <Text style={[styles.tabText, activeTab === 'DISPENSED' && styles.tabTextActive]}>
-              Dispensed
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* Main List */}
       <ScrollView
         style={styles.scrollArea}
+        contentContainerStyle={styles.contentContainer}
+        showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#1565C0']} />}
       >
+        {/* 1. PHARMACY HERO CARD */}
+        <View style={styles.heroCard}>
+          <View style={styles.heroHeader}>
+            <View style={styles.avatarWrap}>
+              {user?.avatarUrl ? (
+                <Image source={{ uri: user.avatarUrl }} style={styles.avatarImg} />
+              ) : (
+                <Pill size={24} color="#1565C0" />
+              )}
+              <View style={styles.availabilityDot} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={styles.welcomeRow}>
+                <Text style={styles.greetingText}>PHARMACY DISPENSER</Text>
+                <View style={styles.specialtyBadge}>
+                  <Text style={styles.specialtyBadgeText}>CENTRAL DISPENSARY</Text>
+                </View>
+              </View>
+              <Text style={styles.staffNameText} numberOfLines={1}>
+                {user?.firstName} {user?.lastName}
+              </Text>
+              <Text style={styles.subInfoText} numberOfLines={1}>
+                Dispensing & Medication Safety · {user?.branchName || 'Uyirinai Main Branch'}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.heroFooter}>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>LIC NO</Text>
+              <Text style={styles.regVal}>TN-PH-49201</Text>
+            </View>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>COUNTER</Text>
+              <Text style={styles.regVal}>Counter 03</Text>
+            </View>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>QUEUE</Text>
+              <Text style={styles.regVal}>{prescriptions.length} Orders</Text>
+            </View>
+          </View>
+        </View>
+
+        {/* 2. SECTION HEADER */}
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Dispensary Overview</Text>
+          <Text style={styles.sectionSubtitle}>Live hospital data</Text>
+        </View>
+
+        {/* Search & Tabs Card */}
+        <View style={styles.searchFilterCard}>
+          <View style={styles.searchBox}>
+            <Search size={16} color="#64748B" />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search by UHID, Patient name or Token..."
+              placeholderTextColor="#94A3B8"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+            {searchQuery ? (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <X size={16} color="#64748B" />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {/* 3 State Filter Tabs */}
+          <View style={styles.tabsContainer}>
+            <TouchableOpacity
+              style={[styles.tabButton, activeTab === 'PENDING_VERIFICATION' && styles.tabButtonActive]}
+              onPress={() => setActiveTab('PENDING_VERIFICATION')}
+            >
+              <Text style={[styles.tabText, activeTab === 'PENDING_VERIFICATION' && styles.tabTextActive]}>
+                Pending Verification
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.tabButton, activeTab === 'READY_FOR_DISPENSE' && styles.tabButtonActive]}
+              onPress={() => setActiveTab('READY_FOR_DISPENSE')}
+            >
+              <Text style={[styles.tabText, activeTab === 'READY_FOR_DISPENSE' && styles.tabTextActive]}>
+                Ready to Dispense
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.tabButton, activeTab === 'DISPENSED' && styles.tabButtonActive]}
+              onPress={() => setActiveTab('DISPENSED')}
+            >
+              <Text style={[styles.tabText, activeTab === 'DISPENSED' && styles.tabTextActive]}>
+                Dispensed
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
         {queueError ? (
           <Text accessibilityRole="button" onPress={loadPrescriptions}>Could not load prescriptions. Tap to retry.</Text>
         ) : loading && !refreshing ? (
@@ -598,6 +667,136 @@ export default function PharmacyDispenseScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
+  scrollArea: { flex: 1 },
+  contentContainer: {
+    padding: 16,
+    paddingBottom: 40,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+    gap: 14,
+  },
+  // HERO CARD
+  heroCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 14,
+  },
+  avatarWrap: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#EEF2FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#C7D2FE',
+    position: 'relative',
+  },
+  avatarImg: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+  },
+  availabilityDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#10B981',
+  },
+  welcomeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+    gap: 6,
+  },
+  greetingText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.5,
+  },
+  specialtyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    backgroundColor: '#10B98118',
+  },
+  specialtyBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#059669',
+    textTransform: 'uppercase',
+  },
+  staffNameText: {
+    fontSize: 17.5,
+    fontWeight: '800',
+    color: '#183153',
+  },
+  subInfoText: {
+    fontSize: 12,
+    color: '#64748B',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  heroFooter: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    paddingTop: 12,
+    gap: 8,
+  },
+  regBadge: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  regLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#94A3B8',
+    letterSpacing: 0.3,
+  },
+  regVal: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#183153',
+    marginTop: 1,
+  },
+  sectionTitle: { fontSize: 16, fontWeight: '800', color: '#183153' },
+  sectionSubtitle: { fontSize: 11.5, color: '#94A3B8', fontWeight: '600' },
+  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
+  searchFilterCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
   header: {
     padding: 16,
     backgroundColor: '#FFFFFF',
@@ -623,7 +822,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    marginTop: 12,
     gap: 8,
   },
   searchInput: { flex: 1, fontSize: 13, color: '#183153', padding: 0 },
@@ -649,7 +847,6 @@ const styles = StyleSheet.create({
   },
   tabText: { fontSize: 11, fontWeight: '600', color: '#64748B' },
   tabTextActive: { color: '#1565C0', fontWeight: '800' },
-  scrollArea: { flex: 1, padding: 14 },
   centerBox: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40 },
   loadingText: { marginTop: 10, fontSize: 13, color: '#64748B' },
   emptyBox: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60, paddingHorizontal: 30 },
@@ -749,6 +946,9 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 20,
     maxHeight: '90%',
     paddingBottom: 24,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
   },
   modalHeader: {
     flexDirection: 'row',

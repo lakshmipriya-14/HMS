@@ -9,7 +9,9 @@ import {
   Modal,
   ActivityIndicator,
   Alert,
+  Image,
 } from 'react-native';
+import { useAuth } from '../../hooks/useAuth';
 import {
   CreditCard,
   CheckCircle2,
@@ -67,6 +69,7 @@ interface Invoice {
 }
 
 export default function BillingCashierScreen() {
+  const { user } = useAuth();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(false);
   const [invoiceError, setInvoiceError] = useState(false);
@@ -189,62 +192,107 @@ export default function BillingCashierScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Top Header & Metrics */}
-      <View style={styles.header}>
-        <View style={styles.headerTop}>
-          <View>
-            <Text style={styles.title}>Hospital Billing & Cashier Desk</Text>
-            <Text style={styles.sub}>Central Revenue, Multi-Mode POS & Discharge Billing</Text>
-          </View>
-          <TouchableOpacity style={styles.refreshBtn} onPress={fetchInvoices}>
-            <RefreshCw size={16} color="#1565C0" />
-          </TouchableOpacity>
-        </View>
-
-        {/* Search bar */}
-        <View style={styles.searchRow}>
-          <Search size={16} color="#64748B" />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search by Invoice No, UHID, or Patient name..."
-            value={search}
-            onChangeText={setSearch}
-            placeholderTextColor="#94A3B8"
-          />
-          {search ? (
-            <TouchableOpacity onPress={() => setSearch('')}>
-              <X size={16} color="#94A3B8" />
-            </TouchableOpacity>
-          ) : null}
-        </View>
-
-        {/* Tab Filters */}
-        <View style={styles.tabsRow}>
-          {(['ALL', 'PENDING', 'SETTLED', 'INSURANCE'] as const).map((tab) => (
-            <TouchableOpacity
-              key={tab}
-              style={[styles.tabBtn, activeTab === tab && styles.tabBtnActive]}
-              onPress={() => setActiveTab(tab)}
-            >
-              <Text style={[styles.tabBtnText, activeTab === tab && styles.tabBtnTextActive]}>
-                {tab === 'ALL'
-                  ? `All (${invoices.length})`
-                  : tab === 'PENDING'
-                  ? `Pending (${invoices.filter((i) => i.status === 'Pending').length})`
-                  : tab === 'SETTLED'
-                  ? `Settled (${invoices.filter((i) => i.status === 'Paid').length})`
-                  : `TPA (${invoices.filter((i) => i.status === 'Insurance Approved').length})`}
+      <ScrollView
+        style={styles.listContainer}
+        contentContainerStyle={styles.contentContainer}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* 1. BILLING HERO CARD */}
+        <View style={styles.heroCard}>
+          <View style={styles.heroHeader}>
+            <View style={styles.avatarWrap}>
+              {user?.avatarUrl ? (
+                <Image source={{ uri: user.avatarUrl }} style={styles.avatarImg} />
+              ) : (
+                <CreditCard size={24} color="#1565C0" />
+              )}
+              <View style={styles.availabilityDot} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={styles.welcomeRow}>
+                <Text style={styles.greetingText}>BILLING OFFICER</Text>
+                <View style={styles.specialtyBadge}>
+                  <Text style={styles.specialtyBadgeText}>CASHIER COUNTER</Text>
+                </View>
+              </View>
+              <Text style={styles.staffNameText} numberOfLines={1}>
+                {user?.firstName} {user?.lastName}
               </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
+              <Text style={styles.subInfoText} numberOfLines={1}>
+                Revenue, Cashier Desk & TPA · {user?.branchName || 'Uyirinai Main Branch'}
+              </Text>
+            </View>
+          </View>
 
-      {/* List of Invoices */}
-      <ScrollView style={styles.listContainer} contentContainerStyle={{ paddingBottom: 30 }}>
+          <View style={styles.heroFooter}>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>COUNTER</Text>
+              <Text style={styles.regVal}>Counter 02</Text>
+            </View>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>SHIFT</Text>
+              <Text style={styles.regVal}>Full Day</Text>
+            </View>
+            <View style={styles.regBadge}>
+              <Text style={styles.regLabel}>PENDING</Text>
+              <Text style={styles.regVal}>
+                {invoices.filter((i) => i.status === 'Pending').length} Bills
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* 2. SECTION HEADER */}
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Billing Overview</Text>
+          <Text style={styles.sectionSubtitle}>Live hospital data</Text>
+        </View>
+
+        {/* Search & Tabs Filter Card */}
+        <View style={styles.filterCard}>
+          <View style={styles.searchRow}>
+            <Search size={16} color="#64748B" />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search by Invoice No, UHID, or Patient name..."
+              value={search}
+              onChangeText={setSearch}
+              placeholderTextColor="#94A3B8"
+            />
+            {search ? (
+              <TouchableOpacity onPress={() => setSearch('')}>
+                <X size={16} color="#94A3B8" />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          <View style={styles.tabsRow}>
+            {(['ALL', 'PENDING', 'SETTLED', 'INSURANCE'] as const).map((tab) => (
+              <TouchableOpacity
+                key={tab}
+                style={[styles.tabBtn, activeTab === tab && styles.tabBtnActive]}
+                onPress={() => setActiveTab(tab)}
+              >
+                <Text style={[styles.tabBtnText, activeTab === tab && styles.tabBtnTextActive]}>
+                  {tab === 'ALL'
+                    ? `All (${invoices.length})`
+                    : tab === 'PENDING'
+                    ? `Pending (${invoices.filter((i) => i.status === 'Pending').length})`
+                    : tab === 'SETTLED'
+                    ? `Settled (${invoices.filter((i) => i.status === 'Paid').length})`
+                    : `TPA (${invoices.filter((i) => i.status === 'Insurance Approved').length})`}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
         {loading && <ActivityIndicator size="small" color="#1565C0" style={{ marginVertical: 12 }} />}
-        {invoiceError && <Text accessibilityRole="alert" onPress={() => void fetchInvoices()}>Could not load invoices. Tap to retry.</Text>}
-        {loading && <ActivityIndicator size="small" color="#00897B" style={{ marginVertical: 12 }} />}
+        {invoiceError && (
+          <Text accessibilityRole="alert" onPress={() => void fetchInvoices()}>
+            Could not load invoices. Tap to retry.
+          </Text>
+        )}
 
         {filteredInvoices.length === 0 ? (
           <View style={styles.emptyState}>
@@ -566,6 +614,136 @@ export default function BillingCashierScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
+  listContainer: { flex: 1 },
+  contentContainer: {
+    padding: 16,
+    paddingBottom: 40,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+    gap: 14,
+  },
+  // HERO CARD
+  heroCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 14,
+  },
+  avatarWrap: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#EEF2FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#C7D2FE',
+    position: 'relative',
+  },
+  avatarImg: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+  },
+  availabilityDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#10B981',
+  },
+  welcomeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+    gap: 6,
+  },
+  greetingText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.5,
+  },
+  specialtyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    backgroundColor: '#10B98118',
+  },
+  specialtyBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#059669',
+    textTransform: 'uppercase',
+  },
+  staffNameText: {
+    fontSize: 17.5,
+    fontWeight: '800',
+    color: '#183153',
+  },
+  subInfoText: {
+    fontSize: 12,
+    color: '#64748B',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  heroFooter: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    paddingTop: 12,
+    gap: 8,
+  },
+  regBadge: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  regLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#94A3B8',
+    letterSpacing: 0.3,
+  },
+  regVal: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#183153',
+    marginTop: 1,
+  },
+  sectionTitle: { fontSize: 16, fontWeight: '800', color: '#183153' },
+  sectionSubtitle: { fontSize: 11.5, color: '#94A3B8', fontWeight: '600' },
+  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
+  filterCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
   header: {
     padding: 16,
     backgroundColor: '#FFFFFF',
@@ -708,6 +886,9 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     padding: 20,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
   },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 },
   modalTitle: { fontSize: 17, fontWeight: '800', color: '#183153' },

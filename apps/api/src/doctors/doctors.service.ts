@@ -17,9 +17,9 @@ export class DoctorsService {
       where: doctorWhere,
       select: {
         designation: true, specialization: true, licenseNumber: true, experienceYears: true,
-        isAvailableToday: true, consultationDurationMin: true,
+        isAvailableToday: true, consultationDurationMin: true, consultationFee: true, bio: true,
         branch: { select: { name: true } }, department: { select: { name: true } },
-        employee: { select: { user: { select: { firstName: true, lastName: true, avatarUrl: true } } } },
+        employee: { select: { user: { select: { firstName: true, lastName: true, avatarUrl: true, phone: true, email: true } } } },
         qualifications: { select: { id: true, degree: true, institution: true, yearPassed: true }, orderBy: { yearPassed: 'desc' } },
         leaves: { select: { id: true, startDate: true, endDate: true, reason: true, isApproved: true }, orderBy: { startDate: 'desc' }, take: 50 },
         schedules: { where: { isActive: true }, select: { id: true, dayOfWeek: true, startTime: true, endTime: true }, orderBy: { startTime: 'asc' } },
@@ -75,6 +75,55 @@ export class DoctorsService {
     const { hospitalId, branchId, departmentId } = resolveOperationalScope(actor);
     return { id: actor.doctorProfileId, hospitalId, branchId, departmentId,
       employee: { userId: actor.id, user: { deletedAt: null, isActive: true } } };
+  }
+
+  async updatePhoto(actor: AuthUserDto, photo: string) {
+    const value = typeof photo === 'string' && photo.startsWith('data:image/') ? photo : null;
+    if (!value) throw new BadRequestException('Choose an image.');
+    return this.prisma.user.update({
+      where: { id: actor.id },
+      data: { avatarUrl: value },
+      select: { avatarUrl: true },
+    });
+  }
+
+  async updateContact(
+    actor: AuthUserDto,
+    body: {
+      phone?: string;
+      email?: string;
+      consultationFee?: number;
+      bio?: string;
+    }
+  ) {
+    const doctorWhere = this.selfScope(actor);
+    const doctor = await this.prisma.doctor.findFirst({
+      where: doctorWhere,
+      select: { id: true },
+    });
+    if (!doctor) throw new NotFoundException('Doctor profile not found.');
+
+    if (body.phone || body.email) {
+      await this.prisma.user.update({
+        where: { id: actor.id },
+        data: {
+          ...(body.phone ? { phone: body.phone.trim() } : {}),
+          ...(body.email ? { email: body.email.trim() } : {}),
+        },
+      });
+    }
+
+    if (body.consultationFee !== undefined || body.bio !== undefined) {
+      await this.prisma.doctor.update({
+        where: { id: doctor.id },
+        data: {
+          ...(body.consultationFee !== undefined ? { consultationFee: body.consultationFee } : {}),
+          ...(body.bio !== undefined ? { bio: body.bio.trim() } : {}),
+        },
+      });
+    }
+
+    return { success: true };
   }
 
   async requestLeave(actor: AuthUserDto, dto: RequestDoctorLeaveDto) {

@@ -5,6 +5,8 @@ import { Pill, Boxes, RotateCcw, User } from 'lucide-react-native';
 import { Platform } from 'react-native';
 import { UyirinaiTheme } from '../../constants/theme';
 
+import { StaffHeaderRight } from '../../components/StaffHeaderRight';
+
 export default function PharmacyTabsLayout() {
   const bottomInset = Platform.OS === 'web' ? 10 : 12;
   const tabHeight = Platform.OS === 'web' ? 64 : 70;
@@ -17,6 +19,12 @@ export default function PharmacyTabsLayout() {
           headerStyle: { backgroundColor: UyirinaiTheme.colors.white },
           headerTintColor: UyirinaiTheme.colors.textPrimary,
           headerTitleStyle: { fontWeight: '700', fontSize: 17, color: UyirinaiTheme.colors.textPrimary },
+          headerRight: () => (
+            <StaffHeaderRight
+              notificationsRoute="/(pharmacy)"
+              profileRoute="/(pharmacy)/profile"
+            />
+          ),
           tabBarActiveTintColor: UyirinaiTheme.colors.primary,
           tabBarInactiveTintColor: UyirinaiTheme.colors.textMuted,
           tabBarStyle: {

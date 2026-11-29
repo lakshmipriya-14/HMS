@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   RefreshControl,
   ActivityIndicator,
+  Image,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useAuth } from '../../hooks/useAuth';
@@ -72,43 +73,60 @@ export default function ReceptionDashboardScreen() {
   return (
     <ScrollView
       style={styles.container}
+      contentContainerStyle={styles.contentContainer}
+      showsVerticalScrollIndicator={false}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#1565C0']} />}
     >
-      {/* Front Desk Terminal Banner */}
-      <View style={styles.banner}>
-        <View style={styles.bannerTop}>
-          <View>
-            <Text style={styles.greeting}>Front Desk Terminal</Text>
-            <Text style={styles.deskSub}>
-              Receptionist: {user?.firstName} {user?.lastName} · {user?.branchName || 'OPD Counter'}
-            </Text>
+      {/* 1. FRONT DESK HERO CARD */}
+      <View style={styles.heroCard}>
+        <View style={styles.heroHeader}>
+          <View style={styles.avatarWrap}>
+            {user?.avatarUrl ? (
+              <Image source={{ uri: user.avatarUrl }} style={styles.avatarImg} />
+            ) : (
+              <UserPlus size={24} color="#1565C0" />
+            )}
+            <View style={styles.availabilityDot} />
           </View>
-          <View style={styles.liveTag}>
-            <View style={styles.liveDot} />
-            <Text style={styles.liveText}>OPD LIVE</Text>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <View style={styles.welcomeRow}>
+              <Text style={styles.greetingText}>FRONT DESK ACTIVE</Text>
+              <View style={styles.specialtyBadge}>
+                <Text style={styles.specialtyBadgeText}>OPD DESK 01</Text>
+              </View>
+            </View>
+            <Text style={styles.staffNameText} numberOfLines={1}>
+              {user?.firstName} {user?.lastName}
+            </Text>
+            <Text style={styles.subInfoText} numberOfLines={1}>
+              Front Desk & Patient Intake · {user?.branchName || 'Uyirinai Main Branch'}
+            </Text>
           </View>
         </View>
 
-        <View style={styles.bannerStatsRow}>
-          <View style={styles.bStatCol}>
-            <Text style={styles.bStatNum}>{patientsCount}</Text>
-            <Text style={styles.bStatLabel}>Branch Patients</Text>
+        <View style={styles.heroFooter}>
+          <View style={styles.regBadge}>
+            <Text style={styles.regLabel}>COUNTER</Text>
+            <Text style={styles.regVal}>Desk 01</Text>
           </View>
-          <View style={styles.bStatDivider} />
-          <View style={styles.bStatCol}>
-            <Text style={styles.bStatNum}>{queue.length}</Text>
-            <Text style={styles.bStatLabel}>Today Appointments</Text>
+          <View style={styles.regBadge}>
+            <Text style={styles.regLabel}>SHIFT</Text>
+            <Text style={styles.regVal}>Morning OPD</Text>
           </View>
-          <View style={styles.bStatDivider} />
-          <View style={styles.bStatCol}>
-            <Text style={styles.bStatNum}>{activeAppointments}</Text>
-            <Text style={styles.bStatLabel}>Active Queue</Text>
+          <View style={styles.regBadge}>
+            <Text style={styles.regLabel}>TODAY TOKENS</Text>
+            <Text style={styles.regVal}>{queue.length} Issued</Text>
           </View>
         </View>
       </View>
 
+      {/* 2. SECTION HEADER */}
+      <View style={styles.sectionHeaderRow}>
+        <Text style={styles.sectionTitle}>Reception Overview</Text>
+        <Text style={styles.sectionSubtitle}>Live hospital data</Text>
+      </View>
+
       {/* Quick Action Matrix */}
-      <Text style={styles.sectionTitle}>Front Desk Quick Actions</Text>
       <View style={styles.actionGrid}>
         <TouchableOpacity
           style={styles.actionCard}
@@ -251,30 +269,129 @@ export default function ReceptionDashboardScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F8FAFC', padding: 14 },
-  banner: {
-    backgroundColor: '#1565C0',
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
+  contentContainer: {
+    padding: 16,
+    paddingBottom: 40,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+    gap: 14,
+  },
+  // HERO CARD
+  heroCard: {
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 18,
-    marginBottom: 14,
-    shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
     elevation: 3,
   },
-  bannerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  greeting: { fontSize: 17, fontWeight: '800', color: '#FFFFFF' },
-  deskSub: { fontSize: 11, color: '#BFDBFE', marginTop: 2 },
-  liveTag: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1565C0', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, gap: 5 },
-  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#16A34A' },
-  liveText: { fontSize: 9, fontWeight: '800', color: '#FFFFFF' },
-  bannerStatsRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, backgroundColor: 'rgba(255,255,255,0.12)', padding: 12, borderRadius: 12 },
-  bStatCol: { alignItems: 'center', flex: 1 },
-  bStatNum: { fontSize: 20, fontWeight: '900', color: '#FFFFFF' },
-  bStatLabel: { fontSize: 10, color: '#BFDBFE', marginTop: 2, textAlign: 'center' },
-  bStatDivider: { width: 1, height: 26, backgroundColor: 'rgba(255,255,255,0.2)' },
-  sectionTitle: { fontSize: 15, fontWeight: '800', color: '#183153', marginBottom: 10 },
-  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 14,
+  },
+  avatarWrap: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#EEF2FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#C7D2FE',
+    position: 'relative',
+  },
+  avatarImg: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+  },
+  availabilityDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#10B981',
+  },
+  welcomeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+    gap: 6,
+  },
+  greetingText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.5,
+  },
+  specialtyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    backgroundColor: '#10B98118',
+  },
+  specialtyBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#059669',
+    textTransform: 'uppercase',
+  },
+  staffNameText: {
+    fontSize: 17.5,
+    fontWeight: '800',
+    color: '#183153',
+  },
+  subInfoText: {
+    fontSize: 12,
+    color: '#64748B',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  heroFooter: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    paddingTop: 12,
+    gap: 8,
+  },
+  regBadge: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  regLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#94A3B8',
+    letterSpacing: 0.3,
+  },
+  regVal: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#183153',
+    marginTop: 1,
+  },
+  sectionTitle: { fontSize: 16, fontWeight: '800', color: '#183153' },
+  sectionSubtitle: { fontSize: 11.5, color: '#94A3B8', fontWeight: '600' },
+  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
   linkText: { fontSize: 12, fontWeight: '700', color: '#1565C0' },
   actionGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
   actionCard: {

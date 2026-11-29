@@ -619,7 +619,13 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   scroll: { flex: 1 },
-  scrollContent: { padding: 14, paddingBottom: 40 },
+  scrollContent: {
+    padding: 14,
+    paddingBottom: 40,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+  },
   sectionWrap: {
     marginBottom: 20,
   },
@@ -800,6 +806,9 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     padding: 20,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
   },
   modalHead: {
     flexDirection: 'row',

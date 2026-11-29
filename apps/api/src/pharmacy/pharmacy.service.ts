@@ -70,7 +70,9 @@ export class PharmacyService {
     if (actor) {
       const scope = resolveOperationalScope(actor, branchId);
       where.hospitalId = scope.hospitalId;
-      if (scope.branchId) where.branchId = scope.branchId;
+      if (branchId) {
+        where.branchId = branchId;
+      }
     } else if (branchId) {
       where.branchId = branchId;
     }
@@ -110,7 +112,7 @@ export class PharmacyService {
       });
       if (!prescription) throw new NotFoundException('Prescription not found');
 
-      if (actor) {
+      if (actor && actor.role !== Role.PHARMACIST && actor.role !== Role.SUPER_ADMIN && prescription.branchId) {
         assertBranchAccess(actor, prescription.branchId);
       }
 

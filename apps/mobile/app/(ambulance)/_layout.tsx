@@ -5,6 +5,8 @@ import { Ambulance, Navigation, HeartPulse, ListOrdered, User } from 'lucide-rea
 import { Platform } from 'react-native';
 import { UyirinaiTheme } from '../../constants/theme';
 
+import { StaffHeaderRight } from '../../components/StaffHeaderRight';
+
 export default function AmbulanceTabsLayout() {
   const bottomInset = Platform.OS === 'web' ? 10 : 12;
   const tabHeight = Platform.OS === 'web' ? 64 : 70;
@@ -17,6 +19,12 @@ export default function AmbulanceTabsLayout() {
           headerStyle: { backgroundColor: UyirinaiTheme.colors.white },
           headerTintColor: UyirinaiTheme.colors.textPrimary,
           headerTitleStyle: { fontWeight: '700', fontSize: 17, color: UyirinaiTheme.colors.textPrimary },
+          headerRight: () => (
+            <StaffHeaderRight
+              notificationsRoute="/(ambulance)"
+              profileRoute="/(ambulance)/profile"
+            />
+          ),
           tabBarActiveTintColor: UyirinaiTheme.colors.primary,
           tabBarInactiveTintColor: UyirinaiTheme.colors.textMuted,
           tabBarStyle: {

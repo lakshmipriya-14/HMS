@@ -140,13 +140,18 @@ export default function AdminProfileScreen() {
       <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
         {/* Profile Card */}
         <View style={styles.card}>
-          <View style={styles.iconCircle}>
-            <ShieldCheck size={36} color="#1565C0" />
+          <View style={styles.avatarWrapper}>
+            <View style={styles.avatarCircle}>
+              <Text style={styles.avatarInitials}>
+                {user?.firstName?.[0] || 'A'}
+                {user?.lastName?.[0] || 'D'}
+              </Text>
+            </View>
           </View>
           <Text style={styles.title}>{displayName}</Text>
-          <Text style={styles.sub}>{user?.email || 'hospital_admin@demo.uyirinai.test'}</Text>
+          <Text style={styles.sub}>{user?.email || 'admin@uyirinai.com'}</Text>
           <View style={styles.roleTag}>
-            <Text style={styles.roleTagText}>{user?.role || 'HOSPITAL_ADMIN'}</Text>
+            <Text style={styles.roleTagText}>HOSPITAL ADMINISTRATOR · MAIN BRANCH</Text>
           </View>
 
           <View style={styles.divider} />
@@ -154,7 +159,7 @@ export default function AdminProfileScreen() {
           <View style={styles.metaRow}>
             <Building size={14} color="#64748B" />
             <Text style={styles.metaLabel}>Hospital Branch:</Text>
-            <Text style={styles.metaVal}>{user?.branchId || 'Aalayam Main Hospital'}</Text>
+            <Text style={styles.metaVal}>{user?.branchId || 'Madurai Main Hospital'}</Text>
           </View>
           <View style={styles.metaRow}>
             <Mail size={14} color="#64748B" />
@@ -389,7 +394,7 @@ export default function AdminProfileScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
   scroll: { flex: 1 },
-  content: { padding: 16, paddingBottom: 40 },
+  content: { padding: 16, paddingBottom: 40, width: '100%', maxWidth: 440, alignSelf: 'center' },
   card: {
     backgroundColor: '#FFFFFF',
     padding: 20,
@@ -399,25 +404,36 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
-  iconCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
+  avatarWrapper: {
+    marginBottom: 12,
+  },
+  avatarCircle: {
+    width: 90,
+    height: 90,
+    borderRadius: 45,
+    borderWidth: 3,
+    borderColor: '#1565C0',
     backgroundColor: '#E8F1FC',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
+  },
+  avatarInitials: {
+    fontSize: 32,
+    fontWeight: '800',
+    color: '#183153',
   },
   title: { fontSize: 18, fontWeight: '800', color: '#183153' },
   sub: { fontSize: 13, color: '#64748B', marginTop: 3 },
   roleTag: {
-    backgroundColor: '#E8F1FC',
-    paddingHorizontal: 10,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 12,
     paddingVertical: 4,
-    borderRadius: 8,
+    borderRadius: 20,
     marginTop: 8,
   },
-  roleTagText: { fontSize: 11, fontWeight: '800', color: '#1565C0' },
+  roleTagText: { fontSize: 11, fontWeight: '800', color: '#047857' },
   divider: { height: 1, backgroundColor: '#F1F5F9', width: '100%', marginVertical: 14 },
   metaRow: {
     flexDirection: 'row',

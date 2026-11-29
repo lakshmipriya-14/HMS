@@ -226,7 +226,14 @@ export default function NurseNotificationsScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F8FAFC', padding: 14 },
+  container: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    padding: 14,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+  },
   topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   tabRow: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderRadius: 8, padding: 3, flex: 1, marginRight: 8 },
   tab: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 6 },

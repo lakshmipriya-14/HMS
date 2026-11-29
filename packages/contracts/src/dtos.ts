@@ -578,6 +578,10 @@ export interface DoctorWorkspaceDto {
     firstName: string;
     lastName: string;
     avatarUrl: string | null;
+    phone?: string | null;
+    email?: string | null;
+    consultationFee?: any;
+    bio?: string | null;
     designation: string;
     specialization: string;
     licenseNumber: string;

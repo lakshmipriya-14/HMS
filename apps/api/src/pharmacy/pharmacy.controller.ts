@@ -43,6 +43,23 @@ export class PharmacyController {
     };
   }
 
+  @Post('prescriptions/:id/dispense')
+  @RequirePermissions('PHARMACY_DISPENSE:DISPENSE')
+  @ApiOperation({ summary: 'Dispense prescription medications by prescription ID' })
+  async dispenseByPrescriptionId(
+    @Param('id') id: string,
+    @Body() dto: DispensePrescriptionDto,
+    @CurrentUser('id') pharmacistId: string,
+    @CurrentUser() actor?: AuthUserDto
+  ) {
+    const prescriptionId = dto.prescriptionId || id;
+    const data = await this.service.dispense(prescriptionId, { ...dto, prescriptionId }, pharmacistId || 'pharmacist-default', actor);
+    return {
+      message: 'Medications dispensed and inventory updated successfully',
+      data,
+    };
+  }
+
   @Post('inventory/adjust')
   @RequirePermissions('PHARMACY_INVENTORY:UPDATE')
   @ApiOperation({ summary: 'Adjust stock inventory' })

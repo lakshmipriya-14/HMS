@@ -530,6 +530,9 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 16,
     paddingBottom: 40,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
   },
   loadingContainer: {
     alignItems: 'center',
@@ -674,6 +677,8 @@ const styles = StyleSheet.create({
   },
   modalContent: {
     width: '100%',
+    maxWidth: 440,
+    alignSelf: 'center',
     maxHeight: '80%',
     backgroundColor: '#FFFFFF',
     borderRadius: 18,

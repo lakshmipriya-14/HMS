@@ -366,14 +366,15 @@ export default function DoctorSurgeryScreen() {
       </View>
 
       {/* BOOK OT MODAL */}
-      <Modal visible={bookModalOpen} animationType="slide" transparent={false}>
-        <View style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Request OT Slot & Surgical Booking</Text>
-            <TouchableOpacity onPress={() => setBookModalOpen(false)}>
-              <X size={22} color="#FFFFFF" />
-            </TouchableOpacity>
-          </View>
+      <Modal visible={bookModalOpen} animationType="fade" transparent={true}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalContainer}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Request OT Slot & Surgical Booking</Text>
+              <TouchableOpacity onPress={() => setBookModalOpen(false)}>
+                <X size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
 
           <ScrollView style={styles.modalScroll}>
             <View style={styles.formPadding}>
@@ -468,152 +469,157 @@ export default function DoctorSurgeryScreen() {
             </TouchableOpacity>
           </View>
         </View>
+        </View>
       </Modal>
 
       {/* WHO SURGICAL SAFETY CHECKLIST MODAL */}
-      <Modal visible={whoModalOpen} animationType="slide" transparent={false}>
-        <View style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <View>
-              <Text style={styles.modalTitle}>WHO Surgical Safety Checklist</Text>
-              <Text style={styles.modalSub}>{selectedCase?.procedureName}</Text>
+      <Modal visible={whoModalOpen} animationType="fade" transparent={true}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalContainer}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.modalTitle}>WHO Surgical Safety Checklist</Text>
+                <Text style={styles.modalSub}>{selectedCase?.procedureName}</Text>
+              </View>
+              <TouchableOpacity onPress={() => setWhoModalOpen(false)}>
+                <X size={22} color="#FFFFFF" />
+              </TouchableOpacity>
             </View>
-            <TouchableOpacity onPress={() => setWhoModalOpen(false)}>
-              <X size={22} color="#FFFFFF" />
-            </TouchableOpacity>
-          </View>
 
-          {/* 3 Stages Tab Indicator */}
-          <View style={styles.stageTabs}>
-            <View style={[styles.stageTab, whoStage === 'SIGN_IN' && styles.stageTabActive]}>
-              <Text style={[styles.stageTabText, whoStage === 'SIGN_IN' && styles.stageTabTextActive]}>
-                1. Sign-In
-              </Text>
+            {/* 3 Stages Tab Indicator */}
+            <View style={styles.stageTabs}>
+              <View style={[styles.stageTab, whoStage === 'SIGN_IN' && styles.stageTabActive]}>
+                <Text style={[styles.stageTabText, whoStage === 'SIGN_IN' && styles.stageTabTextActive]}>
+                  1. Sign-In
+                </Text>
+              </View>
+              <View style={[styles.stageTab, whoStage === 'TIME_OUT' && styles.stageTabActive]}>
+                <Text style={[styles.stageTabText, whoStage === 'TIME_OUT' && styles.stageTabTextActive]}>
+                  2. Time-Out
+                </Text>
+              </View>
+              <View style={[styles.stageTab, whoStage === 'SIGN_OUT' && styles.stageTabActive]}>
+                <Text style={[styles.stageTabText, whoStage === 'SIGN_OUT' && styles.stageTabTextActive]}>
+                  3. Sign-Out
+                </Text>
+              </View>
             </View>
-            <View style={[styles.stageTab, whoStage === 'TIME_OUT' && styles.stageTabActive]}>
-              <Text style={[styles.stageTabText, whoStage === 'TIME_OUT' && styles.stageTabTextActive]}>
-                2. Time-Out
-              </Text>
+
+            <ScrollView style={styles.modalScroll}>
+              <View style={styles.formPadding}>
+                {/* STAGE 1: SIGN-IN */}
+                {whoStage === 'SIGN_IN' && (
+                  <View>
+                    <Text style={styles.stageHeading}>Before Induction of Anaesthesia</Text>
+                    <Text style={styles.stageSub}>Must be verified by Anaesthetist & Nurse</Text>
+
+                    <CheckItem label="Patient identity, site, procedure & consent confirmed" checked={siIdentity} onToggle={() => setSiIdentity(!siIdentity)} />
+                    <CheckItem label="Surgical site marked by operating surgeon" checked={siSiteMarked} onToggle={() => setSiSiteMarked(!siSiteMarked)} />
+                    <CheckItem label="Anaesthesia machine and medication check completed" checked={siAnaesthCheck} onToggle={() => setSiAnaesthCheck(!siAnaesthCheck)} />
+                    <CheckItem label="Pulse oximeter on patient and functioning" checked={siPulseOx} onToggle={() => setSiPulseOx(!siPulseOx)} />
+                    <CheckItem label="Known allergies verified with patient wristband" checked={siAllergy} onToggle={() => setSiAllergy(!siAllergy)} />
+                    <CheckItem label="Difficult airway or aspiration risk assessed & equipment ready" checked={siAirwayRisk} onToggle={() => setSiAirwayRisk(!siAirwayRisk)} />
+                    <CheckItem label="Risk of >500ml blood loss assessed & adequate IV access verified" checked={siBloodLossRisk} onToggle={() => setSiBloodLossRisk(!siBloodLossRisk)} />
+                  </View>
+                )}
+
+                {/* STAGE 2: TIME-OUT */}
+                {whoStage === 'TIME_OUT' && (
+                  <View>
+                    <Text style={styles.stageHeading}>Before Skin Incision</Text>
+                    <Text style={styles.stageSub}>Entire surgical team pause and confirm verbally</Text>
+
+                    <CheckItem label="All team members introduced by name and role" checked={toTeamIntro} onToggle={() => setToTeamIntro(!toTeamIntro)} />
+                    <CheckItem label="Surgeon, Anaesthetist & Nurse confirm patient, site & procedure" checked={toPatientConfirm} onToggle={() => setToPatientConfirm(!toPatientConfirm)} />
+                    <CheckItem label="Antibiotic prophylaxis administered within past 60 minutes" checked={toAntibiotic} onToggle={() => setToAntibiotic(!toAntibiotic)} />
+                    <CheckItem label="Surgeon reviews anticipated critical steps, duration & blood loss" checked={toCriticalEvents} onToggle={() => setToCriticalEvents(!toCriticalEvents)} />
+                    <CheckItem label="Essential diagnostic imaging displayed in theatre" checked={toImagingDisplayed} onToggle={() => setToImagingDisplayed(!toImagingDisplayed)} />
+                  </View>
+                )}
+
+                {/* STAGE 3: SIGN-OUT */}
+                {whoStage === 'SIGN_OUT' && (
+                  <View>
+                    <Text style={styles.stageHeading}>Before Patient Leaves Operating Theatre</Text>
+                    <Text style={styles.stageSub}>Nurse, Surgeon & Anaesthetist final review</Text>
+
+                    <CheckItem label="Nurse verbally confirms name of procedure recorded" checked={soProcedureRecorded} onToggle={() => setSoProcedureRecorded(!soProcedureRecorded)} />
+                    <CheckItem label="Instrument, sponge and needle counts verified complete" checked={soCountCorrect} onToggle={() => setSoCountCorrect(!soCountCorrect)} />
+                    <CheckItem label="Specimen labeled with patient UHID and full name" checked={soSpecimenLabeled} onToggle={() => setSoSpecimenLabeled(!soSpecimenLabeled)} />
+                    <CheckItem label="Equipment problems or failures identified and reported" checked={soEquipmentOk} onToggle={() => setSoEquipmentOk(!soEquipmentOk)} />
+                    <CheckItem label="Key concerns for PACU recovery and post-op care reviewed" checked={soPacuPlan} onToggle={() => setSoPacuPlan(!soPacuPlan)} />
+                  </View>
+                )}
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalFooter}>
+              <TouchableOpacity style={styles.submitBtn} onPress={completeWhoStage}>
+                <ShieldCheck size={18} color="#FFFFFF" />
+                <Text style={styles.submitBtnText}>
+                  {whoStage === 'SIGN_IN' ? 'Verify Sign-In → Proceed to Time-Out' : whoStage === 'TIME_OUT' ? 'Verify Time-Out → Proceed to Sign-Out' : 'Finalize WHO Checklist & Send to PACU'}
+                </Text>
+              </TouchableOpacity>
             </View>
-            <View style={[styles.stageTab, whoStage === 'SIGN_OUT' && styles.stageTabActive]}>
-              <Text style={[styles.stageTabText, whoStage === 'SIGN_OUT' && styles.stageTabTextActive]}>
-                3. Sign-Out
-              </Text>
-            </View>
-          </View>
-
-          <ScrollView style={styles.modalScroll}>
-            <View style={styles.formPadding}>
-              {/* STAGE 1: SIGN-IN */}
-              {whoStage === 'SIGN_IN' && (
-                <View>
-                  <Text style={styles.stageHeading}>Before Induction of Anaesthesia</Text>
-                  <Text style={styles.stageSub}>Must be verified by Anaesthetist & Nurse</Text>
-
-                  <CheckItem label="Patient identity, site, procedure & consent confirmed" checked={siIdentity} onToggle={() => setSiIdentity(!siIdentity)} />
-                  <CheckItem label="Surgical site marked by operating surgeon" checked={siSiteMarked} onToggle={() => setSiSiteMarked(!siSiteMarked)} />
-                  <CheckItem label="Anaesthesia machine and medication check completed" checked={siAnaesthCheck} onToggle={() => setSiAnaesthCheck(!siAnaesthCheck)} />
-                  <CheckItem label="Pulse oximeter on patient and functioning" checked={siPulseOx} onToggle={() => setSiPulseOx(!siPulseOx)} />
-                  <CheckItem label="Known allergies verified with patient wristband" checked={siAllergy} onToggle={() => setSiAllergy(!siAllergy)} />
-                  <CheckItem label="Difficult airway or aspiration risk assessed & equipment ready" checked={siAirwayRisk} onToggle={() => setSiAirwayRisk(!siAirwayRisk)} />
-                  <CheckItem label="Risk of >500ml blood loss assessed & adequate IV access verified" checked={siBloodLossRisk} onToggle={() => setSiBloodLossRisk(!siBloodLossRisk)} />
-                </View>
-              )}
-
-              {/* STAGE 2: TIME-OUT */}
-              {whoStage === 'TIME_OUT' && (
-                <View>
-                  <Text style={styles.stageHeading}>Before Skin Incision</Text>
-                  <Text style={styles.stageSub}>Entire surgical team pause and confirm verbally</Text>
-
-                  <CheckItem label="All team members introduced by name and role" checked={toTeamIntro} onToggle={() => setToTeamIntro(!toTeamIntro)} />
-                  <CheckItem label="Surgeon, Anaesthetist & Nurse confirm patient, site & procedure" checked={toPatientConfirm} onToggle={() => setToPatientConfirm(!toPatientConfirm)} />
-                  <CheckItem label="Antibiotic prophylaxis administered within past 60 minutes" checked={toAntibiotic} onToggle={() => setToAntibiotic(!toAntibiotic)} />
-                  <CheckItem label="Surgeon reviews anticipated critical steps, duration & blood loss" checked={toCriticalEvents} onToggle={() => setToCriticalEvents(!toCriticalEvents)} />
-                  <CheckItem label="Essential diagnostic imaging displayed in theatre" checked={toImagingDisplayed} onToggle={() => setToImagingDisplayed(!toImagingDisplayed)} />
-                </View>
-              )}
-
-              {/* STAGE 3: SIGN-OUT */}
-              {whoStage === 'SIGN_OUT' && (
-                <View>
-                  <Text style={styles.stageHeading}>Before Patient Leaves Operating Theatre</Text>
-                  <Text style={styles.stageSub}>Nurse, Surgeon & Anaesthetist final review</Text>
-
-                  <CheckItem label="Nurse verbally confirms name of procedure recorded" checked={soProcedureRecorded} onToggle={() => setSoProcedureRecorded(!soProcedureRecorded)} />
-                  <CheckItem label="Instrument, sponge and needle counts verified complete" checked={soCountCorrect} onToggle={() => setSoCountCorrect(!soCountCorrect)} />
-                  <CheckItem label="Specimen labeled with patient UHID and full name" checked={soSpecimenLabeled} onToggle={() => setSoSpecimenLabeled(!soSpecimenLabeled)} />
-                  <CheckItem label="Equipment problems or failures identified and reported" checked={soEquipmentOk} onToggle={() => setSoEquipmentOk(!soEquipmentOk)} />
-                  <CheckItem label="Key concerns for PACU recovery and post-op care reviewed" checked={soPacuPlan} onToggle={() => setSoPacuPlan(!soPacuPlan)} />
-                </View>
-              )}
-            </View>
-          </ScrollView>
-
-          <View style={styles.modalFooter}>
-            <TouchableOpacity style={styles.submitBtn} onPress={completeWhoStage}>
-              <ShieldCheck size={18} color="#FFFFFF" />
-              <Text style={styles.submitBtnText}>
-                {whoStage === 'SIGN_IN' ? 'Verify Sign-In → Proceed to Time-Out' : whoStage === 'TIME_OUT' ? 'Verify Time-Out → Proceed to Sign-Out' : 'Finalize WHO Checklist & Send to PACU'}
-              </Text>
-            </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
       {/* POST-OPERATIVE NOTE MODAL */}
-      <Modal visible={postOpModalOpen} animationType="slide" transparent={false}>
-        <View style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Post-Operative Clinical Note</Text>
-            <TouchableOpacity onPress={() => setPostOpModalOpen(false)}>
-              <X size={22} color="#FFFFFF" />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView style={styles.modalScroll}>
-            <View style={styles.formPadding}>
-              <Text style={styles.label}>Operative Findings & Procedure Summary *</Text>
-              <TextInput
-                style={[styles.input, styles.textArea]}
-                value={findings}
-                onChangeText={setFindings}
-                multiline
-                placeholder="Detailed surgical findings, lesions, stenting, resections..."
-              />
-
-              <Text style={styles.label}>Implants / Prosthesis Placed</Text>
-              <TextInput
-                style={styles.input}
-                value={implants}
-                onChangeText={setImplants}
-                placeholder="Serial number, manufacturer, size"
-              />
-
-              <Text style={styles.label}>Estimated Blood Loss</Text>
-              <TextInput
-                style={styles.input}
-                value={bloodLoss}
-                onChangeText={setBloodLoss}
-                placeholder="e.g. 50 ml"
-              />
-
-              <Text style={styles.label}>PACU Recovery & Nursing Directives *</Text>
-              <TextInput
-                style={[styles.input, styles.textArea]}
-                value={pacuInstructions}
-                onChangeText={setPacuInstructions}
-                multiline
-                placeholder="Extubation, puncture site monitoring, post-op analgesia, telemetry..."
-              />
+      <Modal visible={postOpModalOpen} animationType="fade" transparent={true}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalContainer}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Post-Operative Clinical Note</Text>
+              <TouchableOpacity onPress={() => setPostOpModalOpen(false)}>
+                <X size={22} color="#FFFFFF" />
+              </TouchableOpacity>
             </View>
-          </ScrollView>
 
-          <View style={styles.modalFooter}>
-            <TouchableOpacity style={styles.submitBtn} onPress={savePostOpNote}>
-              <FileCheck size={18} color="#FFFFFF" />
-              <Text style={styles.submitBtnText}>Sign Operative Note & Release to Inpatient Record</Text>
-            </TouchableOpacity>
+            <ScrollView style={styles.modalScroll}>
+              <View style={styles.formPadding}>
+                <Text style={styles.label}>Operative Findings & Procedure Summary *</Text>
+                <TextInput
+                  style={[styles.input, styles.textArea]}
+                  value={findings}
+                  onChangeText={setFindings}
+                  multiline
+                  placeholder="Detailed surgical findings, lesions, stenting, resections..."
+                />
+
+                <Text style={styles.label}>Implants / Prosthesis Placed</Text>
+                <TextInput
+                  style={styles.input}
+                  value={implants}
+                  onChangeText={setImplants}
+                  placeholder="Serial number, manufacturer, size"
+                />
+
+                <Text style={styles.label}>Estimated Blood Loss</Text>
+                <TextInput
+                  style={styles.input}
+                  value={bloodLoss}
+                  onChangeText={setBloodLoss}
+                  placeholder="e.g. 50 ml"
+                />
+
+                <Text style={styles.label}>PACU Recovery & Nursing Directives *</Text>
+                <TextInput
+                  style={[styles.input, styles.textArea]}
+                  value={pacuInstructions}
+                  onChangeText={setPacuInstructions}
+                  multiline
+                  placeholder="Extubation, puncture site monitoring, post-op analgesia, telemetry..."
+                />
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalFooter}>
+              <TouchableOpacity style={styles.submitBtn} onPress={savePostOpNote}>
+                <FileCheck size={18} color="#FFFFFF" />
+                <Text style={styles.submitBtnText}>Sign Operative Note & Release to Inpatient Record</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -633,7 +639,7 @@ function CheckItem({ label, checked, onToggle }: { label: string; checked: boole
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F8FAFC' },
+  container: { flex: 1, backgroundColor: '#F8FAFC', width: '100%', maxWidth: 440, alignSelf: 'center' },
   banner: { backgroundColor: '#1565C0', padding: 20, borderBottomLeftRadius: 20, borderBottomRightRadius: 20 },
   bannerHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   bannerTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700' },
@@ -678,7 +684,23 @@ const styles = StyleSheet.create({
   doneTagText: { color: '#00897B', fontSize: 12, fontWeight: '700' },
 
   // Modal styles
-  modalContainer: { flex: 1, backgroundColor: '#F8FAFC' },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 12,
+  },
+  modalContainer: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 440,
+    alignSelf: 'center',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    overflow: 'hidden',
+    maxHeight: '92%',
+  },
   modalHeader: { backgroundColor: '#1565C0', paddingHorizontal: 16, paddingVertical: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   modalTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
   modalSub: { color: '#BFDBFE', fontSize: 12, marginTop: 2 },

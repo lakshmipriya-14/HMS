@@ -1,5 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, RefreshControl } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  ActivityIndicator,
+  RefreshControl,
+  Image,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../../hooks/useAuth';
 import { mobileApiClient, apiRequest } from '../../services/api';
@@ -80,33 +89,54 @@ export default function NurseDashboardScreen() {
   return (
     <ScrollView
       style={styles.container}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#1565C0']} />}
+      contentContainerStyle={styles.contentContainer}
+      showsVerticalScrollIndicator={false}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[UyirinaiTheme.colors.primary]} />}
     >
-      {/* Shift & Ward Header */}
-      <View style={styles.banner}>
-        <View style={styles.bannerTop}>
-          <View>
-            <Text style={styles.greeting}>Sister / Nurse {user?.firstName} {user?.lastName}</Text>
-            <Text style={styles.roleTitle}>
-              {isHeadNurse ? '🌟 Head Nurse – Ward Supervisor' : '🏥 Clinical Staff Nurse'}
+      {/* 1. NURSE HERO BANNER */}
+      <View style={styles.heroCard}>
+        <View style={styles.heroHeader}>
+          <View style={styles.avatarWrap}>
+            {user?.avatarUrl ? (
+              <Image source={{ uri: user.avatarUrl }} style={styles.avatarImg} />
+            ) : (
+              <HeartPulse size={26} color={UyirinaiTheme.colors.primary} />
+            )}
+            <View style={styles.availabilityDot} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <View style={styles.welcomeRow}>
+              <Text style={styles.greetingText}>
+                {isHeadNurse ? 'HEAD NURSE SUPERVISOR' : 'CLINICAL NURSE ON DUTY'}
+              </Text>
+              <View style={styles.specialtyBadge}>
+                <Text style={styles.specialtyBadgeText} numberOfLines={1}>
+                  {wardInfo.name}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.nurseNameText} numberOfLines={1}>
+              Sister {user?.firstName} {user?.lastName}
+            </Text>
+            <Text style={styles.subInfoText} numberOfLines={1}>
+              Inpatient Nursing · Uyirinai Main Branch
             </Text>
           </View>
-          <TouchableOpacity
-            style={styles.notifBadge}
-            onPress={() => router.push('/(nurse)/notifications' as any)}
-            accessibilityLabel="Notifications"
-          >
-            <BellRing size={20} color={UyirinaiTheme.colors.textPrimary} />
-            {notifications.length > 0 && <View style={styles.notifDot} />}
-          </TouchableOpacity>
         </View>
 
-        <View style={styles.wardInfoRow}>
-          <View style={styles.wardTag}>
-            <BedDouble size={14} color={UyirinaiTheme.colors.primary} />
-            <Text style={styles.wardTagText}>{wardInfo.name}</Text>
+        <View style={styles.heroFooter}>
+          <View style={styles.regBadge}>
+            <Text style={styles.regLabel}>REG NO</Text>
+            <Text style={styles.regVal}>TN-NC-2026-88</Text>
           </View>
-          <Text style={styles.shiftPill}>Day Shift: 08:00 AM – 04:00 PM</Text>
+          <View style={styles.regBadge}>
+            <Text style={styles.regLabel}>SHIFT</Text>
+            <Text style={styles.regVal}>Day Shift</Text>
+          </View>
+          <View style={styles.regBadge}>
+            <Text style={styles.regLabel}>BED CENSUS</Text>
+            <Text style={styles.regVal}>{wardInfo.occupied}/{wardInfo.total} Beds</Text>
+          </View>
         </View>
       </View>
 
@@ -129,8 +159,11 @@ export default function NurseDashboardScreen() {
         </TouchableOpacity>
       ) : null}
 
-      {/* Real-time Clinical Metrics Grid */}
-      <Text style={styles.sectionHeader}>Ward Overview & Duty Metrics</Text>
+      {/* 2. REAL-TIME CLINICAL METRICS GRID */}
+      <View style={styles.sectionHeaderRow}>
+        <Text style={styles.sectionTitle}>Ward Overview</Text>
+        <Text style={styles.sectionSubtitle}>Live hospital data</Text>
+      </View>
       <View style={styles.grid}>
         <TouchableOpacity style={styles.metricCard} onPress={() => router.push('/(nurse)/patients')}>
           <View style={[styles.iconCircle, { backgroundColor: '#E8F1FC' }]}>
@@ -295,66 +328,142 @@ export default function NurseDashboardScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: UyirinaiTheme.colors.backgroundSecondary, padding: 16 },
-  banner: {
-    backgroundColor: UyirinaiTheme.colors.white,
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
+  contentContainer: {
+    padding: 16,
+    paddingBottom: 40,
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+    gap: 14,
+  },
+  // HERO CARD
+  heroCard: {
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 18,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
     marginBottom: 14,
-    borderWidth: 1,
-    borderColor: UyirinaiTheme.colors.border,
-    shadowColor: UyirinaiTheme.colors.primaryDark,
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
   },
-  bannerTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-  },
-  greeting: { fontSize: 18, fontWeight: '800', color: UyirinaiTheme.colors.textPrimary },
-  roleTitle: { fontSize: 12, color: UyirinaiTheme.colors.primary, marginTop: 3, fontWeight: '600' },
-  notifBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: UyirinaiTheme.colors.backgroundSecondary,
-    borderWidth: 1,
-    borderColor: UyirinaiTheme.colors.borderLight,
-    alignItems: 'center',
+  avatarWrap: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#EEF2FF',
     justifyContent: 'center',
-  },
-  notifDot: {
-    position: 'absolute',
-    top: 6,
-    right: 6,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: UyirinaiTheme.colors.error,
-  },
-  wardInfoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 14,
-    flexWrap: 'wrap',
+    borderWidth: 2,
+    borderColor: UyirinaiTheme.colors.primaryLight,
+    position: 'relative',
+  },
+  avatarImg: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+  },
+  availabilityDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#10B981',
+  },
+  welcomeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+    gap: 6,
+  },
+  greetingText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.5,
+  },
+  specialtyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    backgroundColor: '#10B98118',
+  },
+  specialtyBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#059669',
+    textTransform: 'uppercase',
+  },
+  nurseNameText: {
+    fontSize: 17.5,
+    fontWeight: '800',
+    color: UyirinaiTheme.colors.textPrimary,
+  },
+  subInfoText: {
+    fontSize: 12,
+    color: '#64748B',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  heroFooter: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    paddingTop: 12,
     gap: 8,
   },
-  wardTag: {
+  regBadge: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  regLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#94A3B8',
+    letterSpacing: 0.3,
+  },
+  regVal: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: UyirinaiTheme.colors.textPrimary,
+    marginTop: 1,
+  },
+  sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: UyirinaiTheme.colors.softGreen,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-    gap: 6,
-    borderWidth: 1,
-    borderColor: UyirinaiTheme.colors.lightGreen,
+    justifyContent: 'space-between',
+    marginTop: 4,
   },
-  wardTagText: { fontSize: 11, fontWeight: '700', color: UyirinaiTheme.colors.primaryDark },
-  shiftPill: { fontSize: 11, color: UyirinaiTheme.colors.textSecondary, fontWeight: '600' },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: UyirinaiTheme.colors.textPrimary,
+  },
+  sectionSubtitle: {
+    fontSize: 11.5,
+    color: '#94A3B8',
+    fontWeight: '600',
+  },
   criticalBanner: {
     flexDirection: 'row',
     alignItems: 'center',
