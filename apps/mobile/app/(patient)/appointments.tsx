@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Modal,
   Pressable,
@@ -41,6 +42,12 @@ export default function PatientAppointmentsScreen() {
   const [cancelError, setCancelError] = useState('');
   const [cancelSuccessMsg, setCancelSuccessMsg] = useState('');
 
+  const [rescheduleTargetApt, setRescheduleTargetApt] = useState<any>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleReason, setRescheduleReason] = useState('');
+  const [rescheduleError, setRescheduleError] = useState('');
+
   const { data, isLoading, isError, error, refetch, isRefetching } = useQuery({
     queryKey: ['patient-portal-active-appointments', user?.id],
     enabled: !!user,
@@ -48,6 +55,34 @@ export default function PatientAppointmentsScreen() {
     refetchOnWindowFocus: true,
     queryFn: async () => (await mobileApiClient.patientPortal.get(1)).data,
   });
+
+  const rescheduleDoctorId = rescheduleTargetApt?.doctorId || rescheduleTargetApt?.doctor?.id || '';
+  const validRescheduleDate = /^\d{4}-\d{2}-\d{2}$/.test(rescheduleDate.trim());
+  const {
+    data: rescheduleSlotsData,
+    isLoading: isLoadingRescheduleSlots,
+  } = useQuery({
+    queryKey: ['patient-reschedule-slots', rescheduleDoctorId, rescheduleDate.trim()],
+    enabled: !!user && !!rescheduleTargetApt && !!rescheduleDoctorId && validRescheduleDate,
+    queryFn: async () =>
+      (await mobileApiClient.patientPortal.getDoctorSlots(rescheduleDoctorId, rescheduleDate.trim())).data,
+  });
+
+  const rescheduleAvailableSlots = useMemo(
+    () => (rescheduleSlotsData?.slots ?? []).filter((s) => s.available),
+    [rescheduleSlotsData],
+  );
+
+  useEffect(() => {
+    if (!rescheduleTargetApt) return;
+    if (!rescheduleAvailableSlots.length) {
+      setRescheduleTime('');
+      return;
+    }
+    if (!rescheduleAvailableSlots.some((s) => s.time === rescheduleTime)) {
+      setRescheduleTime(rescheduleAvailableSlots[0].time);
+    }
+  }, [rescheduleTargetApt, rescheduleAvailableSlots, rescheduleTime]);
 
   // Cancel mutation
   const cancelMutation = useMutation({
@@ -60,23 +95,69 @@ export default function PatientAppointmentsScreen() {
     onSuccess: () => {
       setCancelTargetApt(null);
       setCancelError('');
-      setCancelSuccessMsg('Appointment cancelled successfully.');
+      setCancelSuccessMsg('Appointment cancelled and slot released.');
       setTimeout(() => setCancelSuccessMsg(''), 4000);
       queryClient.invalidateQueries({ queryKey: ['patient-portal-active-appointments'] });
       queryClient.invalidateQueries({ queryKey: ['patient-portal-home'] });
       queryClient.invalidateQueries({ queryKey: ['patient-portal-records'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-doctor-slots'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       queryClient.invalidateQueries({ queryKey: ['reception-notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['reception-appointments'] });
+      queryClient.invalidateQueries({ queryKey: ['reception-queue'] });
       queryClient.invalidateQueries({ queryKey: ['doctor-workspace'] });
+      queryClient.invalidateQueries({ queryKey: ['doctor-appointments'] });
+      queryClient.invalidateQueries({ queryKey: ['doctor-live-queue'] });
     },
     onError: (err) => {
       setCancelError(err instanceof Error ? err.message : 'Could not cancel appointment.');
     },
   });
 
+  // Reschedule mutation
+  const rescheduleMutation = useMutation({
+    mutationFn: async ({ id, date, time, reason }: { id: string; date: string; time: string; reason?: string }) => {
+      return await mobileApiClient.patientPortal.changeAppointment(id, {
+        action: 'reschedule',
+        date,
+        time,
+        reason,
+      });
+    },
+    onSuccess: () => {
+      setRescheduleTargetApt(null);
+      setRescheduleError('');
+      setCancelSuccessMsg('Appointment rescheduled successfully.');
+      setTimeout(() => setCancelSuccessMsg(''), 4000);
+      queryClient.invalidateQueries({ queryKey: ['patient-portal-active-appointments'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-portal-home'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-portal-records'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-doctor-slots'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-reschedule-slots'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['reception-notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['reception-appointments'] });
+      queryClient.invalidateQueries({ queryKey: ['reception-queue'] });
+      queryClient.invalidateQueries({ queryKey: ['doctor-workspace'] });
+      queryClient.invalidateQueries({ queryKey: ['doctor-appointments'] });
+      queryClient.invalidateQueries({ queryKey: ['doctor-live-queue'] });
+    },
+    onError: (err) => {
+      setRescheduleError(err instanceof Error ? err.message : 'Could not reschedule appointment.');
+    },
+  });
+
   const handleCancelClick = (apt: any) => {
     setCancelError('');
     setCancelTargetApt(apt);
+  };
+
+  const handleRescheduleClick = (apt: any) => {
+    setRescheduleError('');
+    setRescheduleDate(apt.appointmentDate?.slice(0, 10) || '');
+    setRescheduleTime('');
+    setRescheduleReason('');
+    setRescheduleTargetApt(apt);
   };
 
   if (isLoading) {
@@ -201,6 +282,13 @@ export default function PatientAppointmentsScreen() {
                   ) : null}
                 </View>
 
+                {apt.consultationRoom ? (
+                  <Text style={styles.reasonText}>
+                    <Text style={{ fontWeight: '700' }}>Consultation Room: </Text>
+                    {apt.consultationRoom}
+                  </Text>
+                ) : null}
+
                 {apt.reasonForVisit ? (
                   <Text style={styles.reasonText}>
                     <Text style={{ fontWeight: '700' }}>Reason: </Text>
@@ -208,12 +296,13 @@ export default function PatientAppointmentsScreen() {
                   </Text>
                 ) : null}
 
-                {/* Reschedule Guidance & Cancel Action */}
-                <View style={styles.rescheduleNoticeBox}>
-                  <Text style={styles.rescheduleNoticeText}>
-                    Need to reschedule? Cancel this slot and book a new consultation.
-                  </Text>
-                </View>
+                {apt.reschedulingInfo ? (
+                  <View style={styles.rescheduleNoticeBox}>
+                    <Text style={styles.rescheduleNoticeText}>
+                      Rescheduled from {apt.reschedulingInfo.previousDate} at {apt.reschedulingInfo.previousTime} IST
+                    </Text>
+                  </View>
+                ) : null}
 
                 <View style={styles.cardActionsRow}>
                   {apt.status === 'IN_PROGRESS' ? (
@@ -221,14 +310,26 @@ export default function PatientAppointmentsScreen() {
                       Consultation is currently in progress with your doctor.
                     </Text>
                   ) : (
-                    <Pressable
-                      style={styles.cancelBtn}
-                      onPress={() => handleCancelClick(apt)}
-                      disabled={cancelMutation.isPending}
-                    >
-                      <XCircle size={15} color={UyirinaiTheme.colors.error} />
-                      <Text style={styles.cancelText}>Cancel Appointment</Text>
-                    </Pressable>
+                    <>
+                      {['SCHEDULED', 'CONFIRMED'].includes(apt.status) && (
+                        <Pressable
+                          style={styles.rescheduleBtn}
+                          onPress={() => handleRescheduleClick(apt)}
+                          disabled={rescheduleMutation.isPending}
+                        >
+                          <RotateCcw size={15} color={UyirinaiTheme.colors.primaryDark} />
+                          <Text style={styles.rescheduleBtnText}>Reschedule</Text>
+                        </Pressable>
+                      )}
+                      <Pressable
+                        style={styles.cancelBtn}
+                        onPress={() => handleCancelClick(apt)}
+                        disabled={cancelMutation.isPending}
+                      >
+                        <XCircle size={15} color={UyirinaiTheme.colors.error} />
+                        <Text style={styles.cancelText}>Cancel Appointment</Text>
+                      </Pressable>
+                    </>
                   )}
                 </View>
               </View>
@@ -325,6 +426,114 @@ export default function PatientAppointmentsScreen() {
               >
                 <Text style={styles.confirmCancelText}>
                   {cancelMutation.isPending ? 'Cancelling...' : 'Yes, Cancel'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Reschedule Modal */}
+      <Modal visible={!!rescheduleTargetApt} transparent={true} animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalBox}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Reschedule Appointment</Text>
+              <Pressable onPress={() => setRescheduleTargetApt(null)} style={styles.closeBtn}>
+                <X size={20} color={UyirinaiTheme.colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            {!!rescheduleError && (
+              <View style={styles.errorBanner}>
+                <AlertCircle size={16} color={UyirinaiTheme.colors.error} />
+                <Text style={styles.errorText}>{rescheduleError}</Text>
+              </View>
+            )}
+
+            <Text style={styles.inputPrompt}>
+              Current slot:{' '}
+              <Text style={{ fontWeight: '700' }}>
+                {rescheduleTargetApt?.appointmentDate?.slice(0, 10)} at {rescheduleTargetApt?.appointmentTime || ''} IST
+              </Text>
+              . Choose a new date and open doctor slot:
+            </Text>
+
+            <Text style={styles.inputLabel}>New Date (YYYY-MM-DD)</Text>
+            <TextInput
+              style={styles.inputField}
+              value={rescheduleDate}
+              onChangeText={setRescheduleDate}
+              placeholder="YYYY-MM-DD"
+              autoCapitalize="none"
+            />
+
+            <Text style={styles.inputLabel}>Available Time Slots</Text>
+            {!validRescheduleDate ? (
+              <Text style={styles.rescheduleNoticeText}>Enter a valid date (YYYY-MM-DD).</Text>
+            ) : isLoadingRescheduleSlots ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 }}>
+                <ActivityIndicator size="small" color={UyirinaiTheme.colors.primary} />
+                <Text style={styles.rescheduleNoticeText}>Loading doctor availability...</Text>
+              </View>
+            ) : rescheduleSlotsData?.isOnLeave ? (
+              <Text style={styles.errorText}>Doctor is on approved leave on this date.</Text>
+            ) : rescheduleAvailableSlots.length === 0 ? (
+              <Text style={styles.rescheduleNoticeText}>No open slots on this date. Try another date.</Text>
+            ) : (
+              <ScrollView style={{ maxHeight: 150, marginTop: 4 }} contentContainerStyle={styles.slotsWrap}>
+                {rescheduleAvailableSlots.map((slot) => {
+                  const active = rescheduleTime === slot.time;
+                  return (
+                    <Pressable
+                      key={slot.time}
+                      style={[styles.slotPill, active && styles.slotPillActive]}
+                      onPress={() => setRescheduleTime(slot.time)}
+                    >
+                      <Text style={[styles.slotPillText, active && styles.slotPillTextActive]}>
+                        {slot.time}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
+
+            <Text style={styles.inputLabel}>Reason for Rescheduling (Optional)</Text>
+            <TextInput
+              style={styles.inputField}
+              value={rescheduleReason}
+              onChangeText={setRescheduleReason}
+              placeholder="e.g. Prefer morning slot..."
+            />
+
+            <View style={styles.modalActionsRow}>
+              <Pressable
+                style={styles.keepBtn}
+                onPress={() => setRescheduleTargetApt(null)}
+                disabled={rescheduleMutation.isPending}
+              >
+                <Text style={styles.keepBtnText}>Cancel</Text>
+              </Pressable>
+
+              <Pressable
+                style={[
+                  styles.confirmRescheduleBtn,
+                  { flex: 1, marginTop: 0 },
+                  (!rescheduleTime || !validRescheduleDate || rescheduleMutation.isPending) && styles.btnDisabled,
+                ]}
+                onPress={() =>
+                  rescheduleMutation.mutate({
+                    id: rescheduleTargetApt.id,
+                    date: rescheduleDate.trim(),
+                    time: rescheduleTime,
+                    reason: rescheduleReason.trim() || undefined,
+                  })
+                }
+                disabled={!rescheduleTime || !validRescheduleDate || rescheduleMutation.isPending}
+              >
+                <Text style={styles.confirmRescheduleText}>
+                  {rescheduleMutation.isPending ? 'Saving...' : 'Confirm Reschedule'}
                 </Text>
               </Pressable>
             </View>
@@ -510,8 +719,25 @@ const styles = StyleSheet.create({
     color: UyirinaiTheme.colors.textSecondary,
     fontStyle: 'italic',
   },
+  rescheduleBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#E8F1FC',
+    paddingVertical: 10,
+    borderRadius: UyirinaiTheme.borderRadius.md,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  rescheduleBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: UyirinaiTheme.colors.primaryDark,
+  },
   cancelBtn: {
-    width: '100%',
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -521,6 +747,32 @@ const styles = StyleSheet.create({
     borderRadius: UyirinaiTheme.borderRadius.md,
     borderWidth: 1,
     borderColor: '#FECACA',
+  },
+  slotsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingVertical: 4,
+  },
+  slotPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: UyirinaiTheme.borderRadius.md,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: UyirinaiTheme.colors.borderDefault,
+  },
+  slotPillActive: {
+    backgroundColor: UyirinaiTheme.colors.primaryDark,
+    borderColor: UyirinaiTheme.colors.primaryDark,
+  },
+  slotPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: UyirinaiTheme.colors.textPrimary,
+  },
+  slotPillTextActive: {
+    color: UyirinaiTheme.colors.white,
   },
   cancelText: {
     fontSize: 13,

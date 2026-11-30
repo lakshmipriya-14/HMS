@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Image,
   Modal,
   Platform,
@@ -14,46 +13,96 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertCircle,
+  Bell,
   Building2,
-  Calendar,
   Camera,
   CheckCircle2,
   ChevronRight,
-  Clock,
   Edit3,
   FlaskConical,
   LogOut,
   Mail,
-  MapPin,
   Phone,
+  QrCode,
   ShieldCheck,
-  TestTube,
   User,
   X,
 } from 'lucide-react-native';
 import { useAuth } from '../../hooks/useAuth';
 import { UyirinaiTheme } from '../../constants/theme';
-import { apiRequest } from '../../services/api';
+import { mobileApiClient } from '../../services/api';
 
 export default function LabProfileScreen() {
-  const { user, logout } = useAuth();
+  const { user, logout, updateUser } = useAuth();
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const [loggingOut, setLoggingOut] = useState(false);
   const [localAvatar, setLocalAvatar] = useState<string | null>(user?.avatarUrl || null);
   const [photoUploading, setPhotoUploading] = useState(false);
   const [photoError, setPhotoError] = useState('');
 
-  // Contact edit modal
+  // Profile edit modal state
   const [editModalVisible, setEditModalVisible] = useState(false);
-  const [contactPhone, setContactPhone] = useState(user?.phone || '+91 98765 43215');
-  const [contactEmail, setContactEmail] = useState(user?.email || 'lab@uyirinai.com');
-  const [labSection, setLabSection] = useState('Central Pathology & Biochemistry Lab');
-  const [shiftTime, setShiftTime] = useState('Morning Processing (07:00 AM – 03:00 PM)');
-  const [savingContact, setSavingContact] = useState(false);
+  const [firstNameInput, setFirstNameInput] = useState(user?.firstName || '');
+  const [lastNameInput, setLastNameInput] = useState(user?.lastName || '');
+  const [contactPhone, setContactPhone] = useState('');
+  const [contactEmail, setContactEmail] = useState(user?.email || '');
+  const [saveError, setSaveError] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
+
+  const profileQuery = useQuery({
+    queryKey: ['lab-self-profile', user?.id],
+    enabled: !!user,
+    queryFn: async () => (await mobileApiClient.laboratory.getProfile()).data,
+  });
+
+  const profile = profileQuery.data;
+
+  useEffect(() => {
+    if (!profile) return;
+    if (profile.avatarUrl !== undefined) {
+      setLocalAvatar(profile.avatarUrl || null);
+    }
+    if (!editModalVisible) {
+      setFirstNameInput(profile.firstName || user?.firstName || '');
+      setLastNameInput(profile.lastName || user?.lastName || '');
+      setContactPhone(profile.phone || '');
+      setContactEmail(profile.email || user?.email || '');
+    }
+  }, [profile, editModalVisible, user?.firstName, user?.lastName, user?.email]);
+
+  const updateProfileMutation = useMutation({
+    mutationFn: async (payload: {
+      firstName?: string;
+      lastName?: string;
+      phone?: string;
+      email?: string;
+    }) => (await mobileApiClient.laboratory.updateProfile(payload)).data,
+    onSuccess: async (updated) => {
+      await updateUser({
+        firstName: updated.firstName,
+        lastName: updated.lastName,
+        email: updated.email,
+      });
+      await queryClient.invalidateQueries({ queryKey: ['lab-self-profile'] });
+      setSaveError('');
+      setSaveSuccess(true);
+      setTimeout(() => {
+        setEditModalVisible(false);
+        setSaveSuccess(false);
+      }, 700);
+    },
+    onError: (err: any) => {
+      setSaveError(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Failed to save laboratory profile changes.',
+      );
+    },
+  });
 
   const handlePickPhoto = async () => {
     setPhotoError('');
@@ -96,11 +145,22 @@ export default function LabProfileScreen() {
         }
 
         if (dataUrl) {
+          const previousAvatar = localAvatar;
           setLocalAvatar(dataUrl);
-          await apiRequest('/patients/me/photo', {
-            method: 'PATCH',
-            body: { photo: dataUrl },
-          }).catch(() => null);
+          try {
+            const res = await mobileApiClient.laboratory.updatePhoto(dataUrl);
+            const savedUrl = res.data?.avatarUrl || dataUrl;
+            setLocalAvatar(savedUrl);
+            await updateUser({ avatarUrl: savedUrl });
+            await queryClient.invalidateQueries({ queryKey: ['lab-self-profile'] });
+          } catch (uploadErr: any) {
+            setLocalAvatar(previousAvatar);
+            setPhotoError(
+              uploadErr?.response?.data?.message ||
+                uploadErr?.message ||
+                'Failed to save profile picture.',
+            );
+          }
         }
       }
     } catch (err) {
@@ -110,16 +170,32 @@ export default function LabProfileScreen() {
     }
   };
 
+  const handleOpenEditModal = () => {
+    setSaveError('');
+    setSaveSuccess(false);
+    setFirstNameInput(profile?.firstName || user?.firstName || '');
+    setLastNameInput(profile?.lastName || user?.lastName || '');
+    setContactPhone(profile?.phone || '');
+    setContactEmail(profile?.email || user?.email || '');
+    setEditModalVisible(true);
+  };
+
   const handleSaveContact = () => {
-    setSavingContact(true);
-    setTimeout(() => {
-      setSavingContact(false);
-      setSaveSuccess(true);
-      setTimeout(() => {
-        setEditModalVisible(false);
-        setSaveSuccess(false);
-      }, 800);
-    }, 400);
+    if (!firstNameInput.trim() || !lastNameInput.trim()) {
+      setSaveError('First name and last name are required.');
+      return;
+    }
+    if (!contactEmail.trim()) {
+      setSaveError('Email address is required.');
+      return;
+    }
+    setSaveError('');
+    updateProfileMutation.mutate({
+      firstName: firstNameInput.trim(),
+      lastName: lastNameInput.trim(),
+      phone: contactPhone.trim(),
+      email: contactEmail.trim(),
+    });
   };
 
   const handleLogout = async () => {
@@ -133,15 +209,27 @@ export default function LabProfileScreen() {
     }
   };
 
-  const staffName = `${user?.firstName || 'Suresh'} ${user?.lastName || 'Babu'}`.trim();
-  const avatarInitials = `${user?.firstName?.[0] || 'S'}${user?.lastName?.[0] || 'B'}`.toUpperCase();
-  const certNumber = 'NABL-TN-2026-882';
-  const employeeCode = (user as any)?.employeeCode || 'EMP-LAB-01';
+  const firstName = profile?.firstName || user?.firstName || '';
+  const lastName = profile?.lastName || user?.lastName || '';
+  const staffName = `${firstName} ${lastName}`.trim() || 'Lab Technician';
+  const avatarInitials =
+    `${firstName?.[0] || ''}${lastName?.[0] || ''}`.toUpperCase() || 'LT';
+  const designation = profile?.employee?.designation || 'Lab Technician';
+  const departmentName = profile?.employee?.department?.name || 'Laboratory & Diagnostics';
+  const branchName =
+    profile?.employee?.branch?.name ||
+    profile?.branch?.name ||
+    user?.branchName ||
+    'Assigned Hospital Branch';
+  const hospitalName = profile?.hospital?.name || 'Uyirinai Multispeciality Hospital';
+  const employeeCode = profile?.employee?.employeeCode || 'Assigned at Onboarding';
+  const displayPhone = profile?.phone || 'Not provided';
+  const displayEmail = profile?.email || user?.email || 'Not provided';
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.contentContainer} showsVerticalScrollIndicator={false}>
       <View style={styles.mobileWrapper}>
-        {/* 1. Header Card matching Patient Profile */}
+        {/* 1. Header Card */}
         <View style={styles.headerCard}>
           <View style={styles.avatarWrapper}>
             <View style={styles.avatarCircle}>
@@ -174,12 +262,14 @@ export default function LabProfileScreen() {
           <Text style={styles.profileName}>{staffName}</Text>
 
           <View style={styles.badgePill}>
-            <Text style={styles.badgePillText}>LAB TECHNICIAN · NABL: {certNumber}</Text>
+            <Text style={styles.badgePillText}>
+              {designation.toUpperCase()} · {employeeCode}
+            </Text>
           </View>
 
-          <Pressable style={styles.editHeaderButton} onPress={() => setEditModalVisible(true)}>
+          <Pressable style={styles.editHeaderButton} onPress={handleOpenEditModal}>
             <Edit3 size={15} color={UyirinaiTheme.colors.primary} />
-            <Text style={styles.editHeaderButtonText}>Edit Contact Details</Text>
+            <Text style={styles.editHeaderButtonText}>Edit Profile & Contact</Text>
           </Pressable>
         </View>
 
@@ -197,28 +287,13 @@ export default function LabProfileScreen() {
             </View>
 
             <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Laboratory Section</Text>
-              <Text style={styles.gridValueHighlight}>Clinical Biochemistry</Text>
+              <Text style={styles.gridLabel}>Designation</Text>
+              <Text style={styles.gridValueHighlight}>{designation}</Text>
             </View>
 
             <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Accreditation ID</Text>
-              <Text style={styles.gridValue}>{certNumber}</Text>
-            </View>
-
-            <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Assigned Lab</Text>
-              <Text style={styles.gridValue}>{labSection}</Text>
-            </View>
-
-            <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Branch Facility</Text>
-              <Text style={styles.gridValue}>Madurai Main Branch</Text>
-            </View>
-
-            <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Processing Shift</Text>
-              <Text style={styles.gridValue}>{shiftTime}</Text>
+              <Text style={styles.gridLabel}>Department</Text>
+              <Text style={styles.gridValue}>{departmentName}</Text>
             </View>
 
             <View style={styles.gridItem}>
@@ -227,8 +302,13 @@ export default function LabProfileScreen() {
             </View>
 
             <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Quality Control</Text>
-              <Text style={[styles.gridValue, { color: '#047857' }]}>Calibrated Daily</Text>
+              <Text style={styles.gridLabel}>Branch Facility</Text>
+              <Text style={styles.gridValue}>{branchName}</Text>
+            </View>
+
+            <View style={styles.gridItem}>
+              <Text style={styles.gridLabel}>Hospital</Text>
+              <Text style={styles.gridValue}>{hospitalName}</Text>
             </View>
           </View>
         </View>
@@ -240,7 +320,7 @@ export default function LabProfileScreen() {
               <Phone size={18} color={UyirinaiTheme.colors.primary} />
               <Text style={styles.sectionTitle}>Contact Information</Text>
             </View>
-            <Pressable style={styles.inlineEditBtn} onPress={() => setEditModalVisible(true)}>
+            <Pressable style={styles.inlineEditBtn} onPress={handleOpenEditModal}>
               <Edit3 size={14} color={UyirinaiTheme.colors.primary} />
               <Text style={styles.inlineEditText}>Edit</Text>
             </Pressable>
@@ -252,7 +332,7 @@ export default function LabProfileScreen() {
             </View>
             <View style={styles.contactTextWrap}>
               <Text style={styles.contactItemLabel}>Lab Intercom / Phone</Text>
-              <Text style={styles.contactItemValue}>{contactPhone}</Text>
+              <Text style={styles.contactItemValue}>{displayPhone}</Text>
             </View>
           </View>
 
@@ -262,7 +342,7 @@ export default function LabProfileScreen() {
             </View>
             <View style={styles.contactTextWrap}>
               <Text style={styles.contactItemLabel}>Hospital Laboratory Email</Text>
-              <Text style={styles.contactItemValue}>{contactEmail}</Text>
+              <Text style={styles.contactItemValue}>{displayEmail}</Text>
             </View>
           </View>
 
@@ -271,8 +351,8 @@ export default function LabProfileScreen() {
               <Building2 size={16} color={UyirinaiTheme.colors.primary} />
             </View>
             <View style={styles.contactTextWrap}>
-              <Text style={styles.contactItemLabel}>Specimen Intake Desk</Text>
-              <Text style={styles.contactItemValue}>1st Floor Diagnostic Wing · Bay 02</Text>
+              <Text style={styles.contactItemLabel}>Assigned Diagnostic Branch</Text>
+              <Text style={styles.contactItemValue}>{branchName}</Text>
             </View>
           </View>
         </View>
@@ -288,19 +368,30 @@ export default function LabProfileScreen() {
             <View style={styles.actionLeft}>
               <FlaskConical size={18} color={UyirinaiTheme.colors.primary} />
               <View>
-                <Text style={styles.actionTitle}>Pending Specimen Collection Queue</Text>
-                <Text style={styles.actionSub}>Receive and log doctor investigation orders</Text>
+                <Text style={styles.actionTitle}>Laboratory Worklist & Report Entry</Text>
+                <Text style={styles.actionSub}>Process orders, enter results, and verify reports</Text>
               </View>
             </View>
             <ChevronRight size={16} color="#94A3B8" />
           </Pressable>
 
-          <Pressable style={styles.actionRow} onPress={() => router.push('/(lab)/results' as any)}>
+          <Pressable style={styles.actionRow} onPress={() => router.push('/(lab)/samples' as any)}>
             <View style={styles.actionLeft}>
-              <TestTube size={18} color="#059669" />
+              <QrCode size={18} color="#059669" />
               <View>
-                <Text style={[styles.actionTitle, { color: '#059669' }]}>Test Report Entry & Release</Text>
-                <Text style={styles.actionSub}>Enter measured parameters and verify values</Text>
+                <Text style={[styles.actionTitle, { color: '#059669' }]}>Specimen Accessioning</Text>
+                <Text style={styles.actionSub}>Collect barcodes and track sample intake</Text>
+              </View>
+            </View>
+            <ChevronRight size={16} color="#94A3B8" />
+          </Pressable>
+
+          <Pressable style={styles.actionRow} onPress={() => router.push('/(lab)/notifications' as any)}>
+            <View style={styles.actionLeft}>
+              <Bell size={18} color={UyirinaiTheme.colors.primaryDark} />
+              <View>
+                <Text style={styles.actionTitle}>Lab Notifications & Alerts</Text>
+                <Text style={styles.actionSub}>STAT requests, collections, and verification updates</Text>
               </View>
             </View>
             <ChevronRight size={16} color="#94A3B8" />
@@ -325,7 +416,7 @@ export default function LabProfileScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Edit Laboratory Contact Details</Text>
+              <Text style={styles.modalTitle}>Edit Laboratory Profile</Text>
               <Pressable onPress={() => setEditModalVisible(false)} hitSlop={10}>
                 <X size={20} color="#64748B" />
               </Pressable>
@@ -334,10 +425,36 @@ export default function LabProfileScreen() {
             {saveSuccess ? (
               <View style={styles.successBox}>
                 <CheckCircle2 size={32} color="#059669" />
-                <Text style={styles.successText}>Contact details updated successfully!</Text>
+                <Text style={styles.successText}>Profile updated successfully!</Text>
               </View>
             ) : (
-              <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 360 }}>
+              <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 400 }}>
+                {!!saveError && (
+                  <View style={styles.modalErrorBox}>
+                    <Text style={styles.modalErrorText}>{saveError}</Text>
+                  </View>
+                )}
+
+                <View style={styles.modalInputGroup}>
+                  <Text style={styles.modalLabel}>First Name</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    value={firstNameInput}
+                    onChangeText={setFirstNameInput}
+                    autoCapitalize="words"
+                  />
+                </View>
+
+                <View style={styles.modalInputGroup}>
+                  <Text style={styles.modalLabel}>Last Name</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    value={lastNameInput}
+                    onChangeText={setLastNameInput}
+                    autoCapitalize="words"
+                  />
+                </View>
+
                 <View style={styles.modalInputGroup}>
                   <Text style={styles.modalLabel}>Lab Intercom / Phone</Text>
                   <TextInput
@@ -345,6 +462,7 @@ export default function LabProfileScreen() {
                     value={contactPhone}
                     onChangeText={setContactPhone}
                     keyboardType="phone-pad"
+                    placeholder="e.g. +91 98765 43215"
                   />
                 </View>
 
@@ -359,21 +477,12 @@ export default function LabProfileScreen() {
                   />
                 </View>
 
-                <View style={styles.modalInputGroup}>
-                  <Text style={styles.modalLabel}>Laboratory Station</Text>
-                  <TextInput
-                    style={styles.modalInput}
-                    value={labSection}
-                    onChangeText={setLabSection}
-                  />
-                </View>
-
                 <Pressable
                   style={styles.modalSubmitBtn}
                   onPress={handleSaveContact}
-                  disabled={savingContact}
+                  disabled={updateProfileMutation.isPending}
                 >
-                  {savingContact ? (
+                  {updateProfileMutation.isPending ? (
                     <ActivityIndicator size="small" color="#FFFFFF" />
                   ) : (
                     <Text style={styles.modalSubmitBtnText}>Save Changes</Text>
@@ -594,6 +703,16 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   modalSubmitBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13.5 },
+  modalErrorBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  modalErrorText: { fontSize: 12, fontWeight: '600', color: '#B91C1C' },
   successBox: { alignItems: 'center', justifyContent: 'center', paddingVertical: 24, gap: 8 },
   successText: { fontSize: 14, fontWeight: '700', color: '#059669', textAlign: 'center' },
 });

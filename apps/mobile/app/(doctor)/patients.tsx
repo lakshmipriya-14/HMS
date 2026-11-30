@@ -25,6 +25,7 @@ import {
   BedDouble,
   ChevronRight,
   AlertCircle,
+  FlaskConical,
   X,
   Stethoscope,
   Pill,
@@ -394,6 +395,26 @@ export default function DoctorPatientsScreen() {
                     <Pill size={13} color="#DB2777" />
                     <Text style={[styles.actionBtnSecondaryText, { color: '#DB2777' }]}>
                       Prescribe
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    style={styles.actionBtnSecondary}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(doctor)/investigations',
+                        params: {
+                          patientId: patient.id,
+                          patientName: fullName,
+                          uhid: patient.uhid,
+                          mode: 'NEW_ORDER',
+                        },
+                      } as any)
+                    }
+                  >
+                    <FlaskConical size={13} color={UyirinaiTheme.colors.secondary} />
+                    <Text style={[styles.actionBtnSecondaryText, { color: UyirinaiTheme.colors.secondary }]}>
+                      Labs
                     </Text>
                   </Pressable>
 

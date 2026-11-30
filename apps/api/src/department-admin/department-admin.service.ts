@@ -1043,18 +1043,45 @@ export class DepartmentAdminService {
   }
 
   async reviewLeave(actor: AuthUserDto, leaveId: string, action: 'RECOMMEND' | 'APPROVE' | 'REJECT', remarks?: string) {
-    const { departmentId } = this.resolveScope(actor);
+    const { departmentId, hospitalId, branchId } = this.resolveScope(actor);
     const leave = await this.prisma.doctorLeave.findFirstOrThrow({
       where: { id: leaveId, doctor: { departmentId } },
     });
 
-    return this.prisma.doctorLeave.update({
+    const cleanReason = leave.reason.replace(/\s*\[Admin Review \((APPROVE|REJECT|RECOMMEND)\):[\s\S]*?\]\s*$/, '').trim() || leave.reason;
+    const reviewText = remarks?.trim() || 'Processed';
+
+    const updated = await this.prisma.doctorLeave.update({
       where: { id: leave.id },
       data: {
         isApproved: action === 'APPROVE',
-        reason: `${leave.reason} [Admin Review (${action}): ${remarks || 'Processed'}]`,
+        reason: `${cleanReason} [Admin Review (${action}): ${reviewText}]`,
       },
     });
+
+    if (this.prisma.auditLog?.create) {
+      await this.prisma.auditLog.create({
+        data: {
+          hospitalId,
+          branchId: branchId ?? undefined,
+          userId: actor.id,
+          userEmail: actor.email,
+          userRole: actor.role,
+          action,
+          resource: 'DOCTOR_LEAVE',
+          resourceId: leave.id,
+          details: {
+            doctorId: leave.doctorId,
+            startDate: leave.startDate.toISOString(),
+            endDate: leave.endDate.toISOString(),
+            leaveReason: cleanReason,
+            notes: reviewText,
+          },
+        },
+      });
+    }
+
+    return updated;
   }
 
   // ==========================================

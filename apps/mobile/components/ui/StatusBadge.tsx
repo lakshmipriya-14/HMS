@@ -23,14 +23,14 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
 }) => {
   const normStatus = (() => {
     const s = String(status || '').toUpperCase();
-    if (['SUCCESS', 'COMPLETED', 'PAID', 'ACTIVE', 'DISPENSED', 'RELEASED'].includes(s)) return 'success';
-    if (['PENDING', 'SCHEDULED', 'REQUESTED', 'IN_PROGRESS'].includes(s)) return 'pending';
+    if (['SUCCESS', 'COMPLETED', 'PAID', 'ACTIVE', 'DISPENSED', 'RELEASED', 'CONFIRMED'].includes(s)) return 'success';
+    if (['PENDING', 'SCHEDULED', 'REQUESTED', 'IN_PROGRESS', 'WAITING'].includes(s)) return 'pending';
     if (['ERROR', 'CANCELLED', 'FAILED', 'CRITICAL', 'NO_SHOW'].includes(s)) return 'error';
     if (['INFO', 'CHECKED_IN', 'REPORT_RELEASED'].includes(s)) return 'info';
     return status as StatusType;
   })();
 
-  const displayLabel = label || String(status || '').replace(/_/g, ' ');
+  const displayLabel = label || (String(status || '').toUpperCase() === 'IN_PROGRESS' ? 'IN CONSULTATION' : String(status || '').replace(/_/g, ' '));
 
   const getPalette = () => {
     switch (normStatus) {

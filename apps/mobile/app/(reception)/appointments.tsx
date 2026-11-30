@@ -53,10 +53,12 @@ interface AppointmentItem {
   doctorId: string;
   doctorName: string;
   department: string;
+  branchId?: string;
   branchName: string;
   hospitalName: string;
   branchAddress?: string;
   branchPhone?: string;
+  consultationRoom?: string | null;
   appointmentTime: string;
   appointmentDate: string;
   status: string;
@@ -164,9 +166,26 @@ export default function ReceptionAppointmentsScreen() {
   const [changing, setChanging] = useState(false);
   const [newDate, setNewDate] = useState('');
   const [newTime, setNewTime] = useState('');
+  const [changeReason, setChangeReason] = useState('');
+  const [actionSlotInfo, setActionSlotInfo] = useState<DoctorSlotAvailabilityDto | null>(null);
+  const [loadingActionSlots, setLoadingActionSlots] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
   const todayStr = getIstDateOffset(0);
+
+  const invalidateCrossModuleQueries = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['patient-portal-active-appointments'] });
+    queryClient.invalidateQueries({ queryKey: ['patient-portal-home'] });
+    queryClient.invalidateQueries({ queryKey: ['patient-portal-records'] });
+    queryClient.invalidateQueries({ queryKey: ['patient-doctor-slots'] });
+    queryClient.invalidateQueries({ queryKey: ['patient-reschedule-slots'] });
+    queryClient.invalidateQueries({ queryKey: ['patient-notifications'] });
+    queryClient.invalidateQueries({ queryKey: ['doctor-appointments'] });
+    queryClient.invalidateQueries({ queryKey: ['doctor-live-queue'] });
+    queryClient.invalidateQueries({ queryKey: ['doctor-workspace'] });
+    queryClient.invalidateQueries({ queryKey: ['reception-queue'] });
+    queryClient.invalidateQueries({ queryKey: ['reception-notifications'] });
+  }, [queryClient]);
 
   const mapAppointment = (a: any): AppointmentItem => ({
     id: a.id,
@@ -182,10 +201,12 @@ export default function ReceptionAppointmentsScreen() {
       ? `Dr. ${a.doctor.employee.user.firstName} ${a.doctor.employee.user.lastName}`
       : 'Dr. Consultant',
     department: a.department?.name || a.doctor?.department?.name || 'General OPD',
+    branchId: a.branchId || a.branch?.id || '',
     branchName: a.branch?.name || user?.branchName || 'Main Branch',
     hospitalName: a.branch?.hospital?.name || user?.hospitalName || 'Uyirinai Multispeciality Hospital',
     branchAddress: [a.branch?.address, a.branch?.city].filter(Boolean).join(', '),
     branchPhone: a.branch?.phone || '',
+    consultationRoom: a.consultationRoom ?? a.doctor?.consultationRoom ?? null,
     appointmentTime: a.appointmentTime || '09:00',
     appointmentDate: typeof a.appointmentDate === 'string' ? a.appointmentDate : new Date(a.appointmentDate).toISOString(),
     status: a.status || 'SCHEDULED',
@@ -535,6 +556,7 @@ export default function ReceptionAppointmentsScreen() {
     try {
       await mobileApiClient.reception.checkInAppointment(apt.id);
       await fetchAppointments();
+      invalidateCrossModuleQueries();
       if (confirmedApt?.id === apt.id) {
         setConfirmedApt({ ...confirmedApt, status: 'CHECKED_IN' });
       }
@@ -546,19 +568,76 @@ export default function ReceptionAppointmentsScreen() {
     }
   };
 
+  useEffect(() => {
+    if (!actionItem?.doctorId || !/^\d{4}-\d{2}-\d{2}$/.test(newDate.trim())) {
+      setActionSlotInfo(null);
+      return;
+    }
+    let active = true;
+    setLoadingActionSlots(true);
+    mobileApiClient.reception
+      .getDoctorSlots({
+        doctorId: actionItem.doctorId,
+        branchId: actionItem.branchId || user?.branchId || undefined,
+        date: newDate.trim(),
+      })
+      .then((res) => {
+        if (!active) return;
+        const info = res.data ?? null;
+        setActionSlotInfo(info);
+        if (info?.slots?.length) {
+          const open = info.slots.filter((s) => s.available);
+          if (open.length > 0 && !open.some((s) => s.time === newTime)) {
+            setNewTime(open[0].time);
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setActionSlotInfo(null);
+      })
+      .finally(() => {
+        if (active) setLoadingActionSlots(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [actionItem?.id, actionItem?.doctorId, actionItem?.branchId, newDate, user?.branchId]);
+
   const openActions = (item: AppointmentItem) => {
     setNewDate(item.appointmentDate.slice(0, 10));
     setNewTime(item.appointmentTime);
+    setChangeReason('');
     setConfirmCancel(false);
     setActionItem(item);
+  };
+
+  const updateAppointmentStatus = async (status: string) => {
+    if (!actionItem || changing) return;
+    setChanging(true);
+    try {
+      await mobileApiClient.appointments.updateStatus(actionItem.id, status);
+      await fetchAppointments();
+      invalidateCrossModuleQueries();
+      setActionItem(null);
+    } catch (error) {
+      showNotice('Status update failed', error instanceof Error ? error.message : 'Refresh and try again.');
+    } finally {
+      setChanging(false);
+    }
   };
 
   const changeAppointment = async (action: 'cancel' | 'reschedule') => {
     if (!actionItem || changing) return;
     setChanging(true);
     try {
-      await mobileApiClient.reception.changeAppointment(actionItem.id, { action, date: newDate, time: newTime });
+      await mobileApiClient.reception.changeAppointment(actionItem.id, {
+        action,
+        date: newDate,
+        time: newTime,
+        reason: changeReason.trim() || undefined,
+      });
       await fetchAppointments();
+      invalidateCrossModuleQueries();
       setActionItem(null);
     } catch (error) {
       showNotice('Update failed', error instanceof Error ? error.message : 'Refresh and try again.');
@@ -692,7 +771,8 @@ export default function ReceptionAppointmentsScreen() {
         }
         renderItem={({ item }) => {
           const isWalkIn = item.source === 'RECEPTION_WALK_IN';
-          const isTodayScheduled = item.appointmentDate.slice(0, 10) === todayStr && item.status === 'SCHEDULED';
+          const isTodayCheckInEligible =
+            item.appointmentDate.slice(0, 10) === todayStr && ['SCHEDULED', 'CONFIRMED'].includes(item.status);
 
           return (
             <View style={styles.card}>
@@ -711,12 +791,16 @@ export default function ReceptionAppointmentsScreen() {
                     styles.statusBadge,
                     item.status === 'IN_PROGRESS' && styles.badgeProgress,
                     item.status === 'CHECKED_IN' && styles.badgeCheckedIn,
+                    item.status === 'WAITING' && styles.badgeCheckedIn,
+                    item.status === 'CONFIRMED' && styles.badgeCompleted,
                     item.status === 'SCHEDULED' && styles.badgeScheduled,
                     item.status === 'COMPLETED' && styles.badgeCompleted,
                     item.status === 'CANCELLED' && styles.badgeCancelled,
                   ]}
                 >
-                  <Text style={styles.statusBadgeText}>{item.status.replace(/_/g, ' ')}</Text>
+                  <Text style={styles.statusBadgeText}>
+                    {item.status === 'IN_PROGRESS' ? 'IN CONSULTATION' : item.status.replace(/_/g, ' ')}
+                  </Text>
                 </View>
               </View>
 
@@ -729,6 +813,7 @@ export default function ReceptionAppointmentsScreen() {
                 <Stethoscope size={13} color={UyirinaiTheme.colors.primary} />
                 <Text style={styles.docText}>
                   {item.doctorName} ({item.department})
+                  {item.consultationRoom ? ` · Room ${item.consultationRoom}` : ''}
                 </Text>
               </View>
 
@@ -740,7 +825,7 @@ export default function ReceptionAppointmentsScreen() {
               </View>
 
               <View style={styles.cardFooter}>
-                {isTodayScheduled && (
+                {isTodayCheckInEligible && (
                   <TouchableOpacity
                     style={styles.checkinMiniBtn}
                     disabled={checkingInId === item.id}
@@ -1298,7 +1383,8 @@ export default function ReceptionAppointmentsScreen() {
                       </Text>
                     </TouchableOpacity>
 
-                    {confirmedApt.appointmentDate.slice(0, 10) === todayStr && confirmedApt.status === 'SCHEDULED' && (
+                    {confirmedApt.appointmentDate.slice(0, 10) === todayStr &&
+                      ['SCHEDULED', 'CONFIRMED'].includes(confirmedApt.status) && (
                       <TouchableOpacity
                         style={styles.reschedBtn}
                         disabled={checkingInId === confirmedApt.id}
@@ -1342,8 +1428,35 @@ export default function ReceptionAppointmentsScreen() {
                 {actionItem.patientName} ({actionItem.appointmentNumber} · T-{actionItem.tokenNumber})
               </Text>
               <Text style={styles.actionItemSub}>
-                {actionItem.doctorName} · {actionItem.appointmentDate.slice(0, 10)} {actionItem.appointmentTime} IST
+                {actionItem.doctorName} · {actionItem.appointmentDate.slice(0, 10)} {actionItem.appointmentTime} IST ·{' '}
+                {actionItem.status.replace(/_/g, ' ')}
               </Text>
+
+              {!['COMPLETED', 'CANCELLED', 'NO_SHOW', 'IN_PROGRESS'].includes(actionItem.status) && (
+                <View style={styles.statusActionsRow}>
+                  {actionItem.status === 'SCHEDULED' && (
+                    <TouchableOpacity
+                      style={styles.statusActionBtn}
+                      disabled={changing}
+                      onPress={() => void updateAppointmentStatus('CONFIRMED')}
+                    >
+                      <CheckCircle2 size={14} color={UyirinaiTheme.colors.primaryDark} />
+                      <Text style={styles.statusActionText}>Mark Confirmed</Text>
+                    </TouchableOpacity>
+                  )}
+                  {['CHECKED_IN', 'SCHEDULED', 'CONFIRMED'].includes(actionItem.status) && (
+                    <TouchableOpacity
+                      style={styles.statusActionBtn}
+                      disabled={changing}
+                      onPress={() => void updateAppointmentStatus('WAITING')}
+                    >
+                      <Clock size={14} color={UyirinaiTheme.colors.primaryDark} />
+                      <Text style={styles.statusActionText}>Move to Waiting</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+
               <Text style={styles.fLabel}>New Date (YYYY-MM-DD)</Text>
               <TextInput
                 style={styles.fInput}
@@ -1352,6 +1465,44 @@ export default function ReceptionAppointmentsScreen() {
                 value={newDate}
                 onChangeText={setNewDate}
               />
+
+              <Text style={styles.fLabel}>Available Doctor Slots (IST)</Text>
+              {loadingActionSlots ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 6 }}>
+                  <ActivityIndicator size="small" color={UyirinaiTheme.colors.primary} />
+                  <Text style={styles.actionItemSub}>Checking schedule & existing bookings...</Text>
+                </View>
+              ) : actionSlotInfo?.isOnLeave ? (
+                <Text style={{ fontSize: 12, color: '#DC2626', marginVertical: 4 }}>
+                  Doctor is on approved leave on {newDate}.
+                </Text>
+              ) : actionSlotInfo?.slots?.some((s) => s.available) ? (
+                <ScrollView horizontal={true} showsHorizontalScrollIndicator={false} style={{ maxHeight: 42, marginVertical: 6 }}>
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    {actionSlotInfo.slots
+                      .filter((s) => s.available)
+                      .map((slot) => {
+                        const active = newTime === slot.time;
+                        return (
+                          <TouchableOpacity
+                            key={slot.time}
+                            style={[styles.slotChip, active && styles.slotChipActive]}
+                            onPress={() => setNewTime(slot.time)}
+                          >
+                            <Text style={[styles.slotChipText, active && styles.slotChipTextActive]}>
+                              {slot.time}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                  </View>
+                </ScrollView>
+              ) : (
+                <Text style={{ fontSize: 11.5, color: '#64748B', marginVertical: 4 }}>
+                  No pre-computed slots open on {newDate}.
+                </Text>
+              )}
+
               <Text style={styles.fLabel}>New Time (HH:mm IST)</Text>
               <TextInput
                 style={styles.fInput}
@@ -1359,6 +1510,14 @@ export default function ReceptionAppointmentsScreen() {
                 placeholder="HH:mm (IST)"
                 value={newTime}
                 onChangeText={setNewTime}
+              />
+
+              <Text style={styles.fLabel}>Reason / Note (Optional)</Text>
+              <TextInput
+                style={styles.fInput}
+                placeholder="Reason for reschedule or cancellation"
+                value={changeReason}
+                onChangeText={setChangeReason}
               />
 
               <View style={{ gap: 10, marginTop: 14 }}>
@@ -1721,6 +1880,30 @@ const styles = StyleSheet.create({
 
   actionItemName: { fontSize: 15, fontWeight: '800', color: UyirinaiTheme.colors.textPrimary },
   actionItemSub: { fontSize: 12, color: UyirinaiTheme.colors.textSecondary, marginTop: 2, marginBottom: 6 },
+  statusActionsRow: { flexDirection: 'row', gap: 8, marginBottom: 8, flexWrap: 'wrap' },
+  statusActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#E8F1FC',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  statusActionText: { fontSize: 11.5, fontWeight: '700', color: UyirinaiTheme.colors.primaryDark },
+  slotChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: UyirinaiTheme.colors.borderDefault,
+  },
+  slotChipActive: { backgroundColor: UyirinaiTheme.colors.primaryDark, borderColor: UyirinaiTheme.colors.primaryDark },
+  slotChipText: { fontSize: 12, fontWeight: '700', color: UyirinaiTheme.colors.textPrimary },
+  slotChipTextActive: { color: '#FFFFFF' },
   reschedBtn: {
     flexDirection: 'row',
     alignItems: 'center',

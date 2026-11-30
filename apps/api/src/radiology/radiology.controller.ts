@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { RadiologyService } from './radiology.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RequirePermissions, Scoped } from '../common/decorators/roles.decorator';
@@ -38,8 +38,8 @@ export class RadiologyController {
   @Get('worklist')
   @RequirePermissions('RADIOLOGY_ORDERS:VIEW')
   @ApiOperation({ summary: 'Get radiology worklist' })
-  async getWorklist(@CurrentUser() actor: AuthUserDto) {
-    const data = await this.service.getWorklist(actor);
+  async getWorklist(@CurrentUser() actor: AuthUserDto, @Query('patientId') patientId?: string) {
+    const data = await this.service.getWorklist(actor, patientId);
     return {
       message: 'Radiology worklist retrieved',
       data,

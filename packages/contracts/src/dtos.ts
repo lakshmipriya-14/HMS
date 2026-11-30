@@ -328,12 +328,30 @@ export interface AdministerMedicationDto {
 }
 
 // Laboratory DTOs
+export type LabWorkflowStatus =
+  | 'ORDERED'
+  | 'PAYMENT_PENDING'
+  | 'SCHEDULED'
+  | 'SAMPLE_COLLECTION_PENDING'
+  | 'COLLECTED'
+  | 'PROCESSING'
+  | 'RESULTS_ENTERED'
+  | 'AWAITING_VERIFICATION'
+  | 'VERIFICATION_REJECTED'
+  | 'VERIFIED'
+  | 'PUBLISHED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'PARTIALLY_COMPLETED'
+  | 'REPORT_AMENDED'
+  | 'REJECTED';
+
 export interface CreateLabOrderDto {
   patientId: string;
-  doctorId: string;
+  doctorId?: string;
   encounterId?: string;
   clinicalNotes?: string;
-  priority: Priority;
+  priority: Priority | string;
   testIds: string[];
 }
 
@@ -351,6 +369,7 @@ export interface EnterLabResultsDto {
   orderId: string;
   results: EnterLabResultItemDto[];
   technicianNotes?: string;
+  submitForVerification?: boolean;
 }
 
 // Pharmacy DTOs
@@ -375,9 +394,9 @@ export interface AdjustStockDto {
 // Radiology DTOs
 export interface CreateRadiologyOrderDto {
   patientId: string;
-  doctorId: string;
+  doctorId?: string;
   testId: string;
-  priority: Priority;
+  priority: Priority | string;
   clinicalIndication: string;
   specialInstructions?: string;
 }
@@ -573,6 +592,29 @@ export interface DepartmentRequestDto {
   updatedAt?: string;
 }
 
+export interface DoctorLeaveItemDto {
+  id: string;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  isApproved: boolean;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  remarks?: string | null;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  durationDays: number;
+  createdAt?: string | null;
+}
+
+export interface UpdateDoctorSelfProfileDto {
+  phone?: string;
+  email?: string;
+  consultationFee?: number;
+  bio?: string;
+  experienceYears?: number;
+  consultationRoom?: string;
+}
+
 export interface DoctorWorkspaceDto {
   profile: {
     firstName: string;
@@ -582,6 +624,7 @@ export interface DoctorWorkspaceDto {
     email?: string | null;
     consultationFee?: any;
     bio?: string | null;
+    consultationRoom?: string | null;
     designation: string;
     specialization: string;
     licenseNumber: string;
@@ -592,7 +635,7 @@ export interface DoctorWorkspaceDto {
     consultationDurationMin: number;
     qualifications: { id: string; degree: string; institution: string; yearPassed: number }[];
     schedules: { id: string; dayOfWeek: string; startTime: string; endTime: string }[];
-    leaves: { id: string; startDate: string; endDate: string; reason: string; isApproved: boolean }[];
+    leaves: DoctorLeaveItemDto[];
   };
   counts: Record<string, number>;
   notifications: { id: string; title: string; message: string; isRead: boolean; type: string }[];
@@ -602,4 +645,14 @@ export interface RequestDoctorLeaveDto {
   startDate: string;
   endDate: string;
   reason: string;
+}
+
+export interface BookPatientAppointmentDto {
+  doctorId: string;
+  branchId?: string;
+  appointmentDate: string;
+  appointmentTime: string;
+  reasonForVisit?: string;
+  appointmentType?: 'OPD' | 'FOLLOW_UP' | 'EMERGENCY';
+  priority?: 'ROUTINE' | 'URGENT' | 'STAT_EMERGENCY';
 }

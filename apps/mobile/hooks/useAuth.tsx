@@ -9,6 +9,7 @@ interface AuthContextType {
   isLoading: boolean;
   login: (dto: LoginRequestDto) => Promise<void>;
   logout: () => Promise<void>;
+  updateUser: (patch: Partial<AuthUserDto>) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -65,7 +66,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
     }
   };
-  return <AuthContext.Provider value={{ user, isLoading, login, logout }}>{children}</AuthContext.Provider>;
+  const updateUser = (patch: Partial<AuthUserDto>) => {
+    setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+  return <AuthContext.Provider value={{ user, isLoading, login, logout, updateUser }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

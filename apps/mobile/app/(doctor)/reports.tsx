@@ -43,7 +43,7 @@ export default function DoctorReportsScreen() {
   const rawCounts = data?.counts ?? {};
   const statsEntries = Object.entries(rawCounts);
 
-  const totalAppts = rawCounts['Total appointments'] ?? 10;
+  const totalAppts = rawCounts['Total appointments'] ?? 0;
   const todayAppts = rawCounts['Today’s appointments'] ?? 0;
   const completedConsults = rawCounts['Completed consultations'] ?? 0;
   const inpatients = rawCounts['Assigned inpatients'] ?? 0;
@@ -107,7 +107,7 @@ export default function DoctorReportsScreen() {
             {profile?.specialization} · {profile?.department}
           </Text>
           <Text style={styles.branchText}>
-            Apex Hospital · Reg No: {profile?.licenseNumber}
+            {user?.hospitalName || profile?.branch || 'Hospital Branch'} · Reg No: {profile?.licenseNumber || 'N/A'}
           </Text>
         </View>
 

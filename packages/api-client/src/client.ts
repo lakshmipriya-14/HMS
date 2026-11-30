@@ -1,9 +1,12 @@
 import type {
+  BookPatientAppointmentDto,
   BookingOptionsDto,
+  DoctorLeaveItemDto,
   DoctorRoundNoteDto,
   DoctorSlotAvailabilityDto,
   DoctorWorkspaceDto,
   RequestDoctorLeaveDto,
+  UpdateDoctorSelfProfileDto,
 } from '@multispeciality-hms/contracts';
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import {
@@ -232,7 +235,7 @@ export class AalayamApiClient {
 
   // --- MEMBER 4: Reception & Patient Registration ---
   public reception = {
-    changeAppointment: async (id: string, data: { action: 'cancel' | 'reschedule'; date?: string; time?: string }) =>
+    changeAppointment: async (id: string, data: { action: 'cancel' | 'reschedule'; date?: string; time?: string; reason?: string }) =>
       (await this.instance.patch<ApiResponse<{ id: string; status: string }>>('/patients/reception/appointments/' + id, data)).data,
     getAppointmentRequests: async () =>
       (await this.instance.get<ApiResponse<Array<{
@@ -351,8 +354,41 @@ export class AalayamApiClient {
       const res = await this.instance.get<ApiResponse<DoctorWorkspaceDto>>(API_ENDPOINTS.DOCTORS.WORKSPACE);
       return res.data;
     },
+    updateProfile: async (dto: UpdateDoctorSelfProfileDto) =>
+      (await this.instance.patch<ApiResponse<unknown>>(API_ENDPOINTS.DOCTORS.PROFILE_CONTACT, dto)).data,
+    updatePhoto: async (photo: string) =>
+      (await this.instance.patch<ApiResponse<{ avatarUrl: string }>>(API_ENDPOINTS.DOCTORS.PROFILE_PHOTO, { photo })).data,
+    updateAvailability: async (isAvailableToday: boolean) =>
+      (await this.instance.patch<ApiResponse<{ isAvailableToday: boolean }>>(API_ENDPOINTS.DOCTORS.AVAILABILITY, { isAvailableToday })).data,
+    getLeaves: async () =>
+      (await this.instance.get<ApiResponse<DoctorLeaveItemDto[]>>(API_ENDPOINTS.DOCTORS.LEAVE_REQUEST)).data,
     requestLeave: async (dto: RequestDoctorLeaveDto) =>
       (await this.instance.post<ApiResponse<unknown>>(API_ENDPOINTS.DOCTORS.LEAVE_REQUEST, dto)).data,
+    getAllAppointments: async (params?: { date?: string; doctorId?: string; status?: string; search?: string }) => {
+      const res = await this.instance.get<ApiResponse<any[]>>(API_ENDPOINTS.APPOINTMENTS.BASE, {
+        params,
+      });
+      return res.data;
+    },
+    getQueue: async (doctorId?: string) => {
+      const res = await this.instance.get<ApiResponse<any[]>>(API_ENDPOINTS.APPOINTMENTS.QUEUE, {
+        params: { doctorId },
+      });
+      return res.data;
+    },
+    startConsultation: async (appointmentId: string) => {
+      const res = await this.instance.post<ApiResponse<{ id: string; status: string }>>(
+        `/appointments/${encodeURIComponent(appointmentId)}/start-consultation`,
+      );
+      return res.data;
+    },
+    updateAppointmentStatus: async (appointmentId: string, status: string) => {
+      const res = await this.instance.patch<ApiResponse<any>>(
+        `/appointments/${encodeURIComponent(appointmentId)}/status`,
+        { status },
+      );
+      return res.data;
+    },
     getAppointments: async (doctorId?: string) => {
       const res = await this.instance.get<ApiResponse<any>>(API_ENDPOINTS.APPOINTMENTS.TODAY, {
         params: { doctorId },
@@ -379,6 +415,22 @@ export class AalayamApiClient {
       const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.RADIOLOGY.ORDERS, dto);
       return res.data;
     },
+    createRadiologyOrder: async (dto: CreateRadiologyOrderDto) => {
+      const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.RADIOLOGY.ORDERS, dto);
+      return res.data;
+    },
+    getRadiologyTests: async () =>
+      (await this.instance.get<ApiResponse<any[]>>(API_ENDPOINTS.RADIOLOGY.CATALOGUE)).data,
+    getRadiologyOrders: async (patientId?: string) =>
+      (await this.instance.get<ApiResponse<any[]>>(API_ENDPOINTS.RADIOLOGY.WORKLIST, {
+        params: patientId ? { patientId } : undefined,
+      })).data,
+    getLabTests: async () =>
+      (await this.instance.get<ApiResponse<any[]>>(API_ENDPOINTS.LABORATORY.CATALOGUE)).data,
+    createLabOrder: async (dto: CreateLabOrderDto) =>
+      (await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.LABORATORY.ORDERS, dto)).data,
+    getLabOrders: async (params?: { patientId?: string; status?: string }) =>
+      (await this.instance.get<ApiResponse<any[]>>(API_ENDPOINTS.LABORATORY.WORKLIST, { params })).data,
   };
 
   // --- MEMBER 3: Nursing Module ---
@@ -417,13 +469,20 @@ export class AalayamApiClient {
       const res = await this.instance.get<ApiResponse<any>>(API_ENDPOINTS.LABORATORY.CATALOGUE);
       return res.data;
     },
-    getWorklist: async () => {
-      const res = await this.instance.get<ApiResponse<any>>(API_ENDPOINTS.LABORATORY.WORKLIST);
+    getWorklist: async (params?: { branchId?: string; status?: string; patientId?: string }) => {
+      const res = await this.instance.get<ApiResponse<any>>(API_ENDPOINTS.LABORATORY.WORKLIST, { params });
       return res.data;
     },
-    collectSample: async (orderId: string, barcode: string) => {
+    collectSample: async (orderId: string, barcode?: string) => {
       const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.LABORATORY.COLLECT_SAMPLE(orderId), {
         barcode,
+      });
+      return res.data;
+    },
+    updateOrderStatus: async (orderId: string, status: string, reason?: string) => {
+      const res = await this.instance.post<ApiResponse<any>>(`/laboratory/orders/${encodeURIComponent(orderId)}/status`, {
+        status,
+        reason,
       });
       return res.data;
     },
@@ -434,10 +493,27 @@ export class AalayamApiClient {
       );
       return res.data;
     },
+    verifyReport: async (orderId: string, approved: boolean, remarks?: string) => {
+      const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.LABORATORY.VALIDATE_REPORT(orderId), {
+        approved,
+        remarks,
+      });
+      return res.data;
+    },
     releaseReport: async (orderId: string) => {
       const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.LABORATORY.RELEASE_REPORT(orderId));
       return res.data;
     },
+    amendReport: async (orderId: string, dto: { reason: string; results?: EnterLabResultsDto['results']; technicianNotes?: string }) => {
+      const res = await this.instance.post<ApiResponse<any>>(`/laboratory/orders/${encodeURIComponent(orderId)}/amend`, dto);
+      return res.data;
+    },
+    getProfile: async () =>
+      (await this.instance.get<ApiResponse<any>>('/users/me')).data,
+    updateProfile: async (dto: { firstName?: string; lastName?: string; phone?: string; email?: string }) =>
+      (await this.instance.patch<ApiResponse<any>>('/users/me/profile', dto)).data,
+    updatePhoto: async (photo: string) =>
+      (await this.instance.patch<ApiResponse<{ avatarUrl: string }>>('/users/me/photo', { photo })).data,
   };
 
   // --- MEMBER 6: Pharmacy Module ---
@@ -571,6 +647,15 @@ export class AalayamApiClient {
       (await this.instance.patch<ApiResponse<{ avatarUrl: string }>>('/patients/me/photo', { photo })).data,
     getDoctors: async (search: string) =>
       (await this.instance.get<ApiResponse<any[]>>('/patients/me/doctors', { params: { search } })).data,
+    getDoctorSlots: async (doctorId: string, date: string) =>
+      (
+        await this.instance.get<ApiResponse<DoctorSlotAvailabilityDto>>(
+          `/patients/me/doctors/${encodeURIComponent(doctorId)}/slots`,
+          { params: { date } },
+        )
+      ).data,
+    bookAppointment: async (data: BookPatientAppointmentDto) =>
+      (await this.instance.post<ApiResponse<any>>('/patients/me/appointments', data)).data,
     requestAppointment: async (data: { doctorId: string; preferredDate: string; reason?: string }) =>
       (await this.instance.post<ApiResponse<{ id: string; status: string }>>('/patients/me/appointment-requests', data)).data,
     get: async (page = 1) =>

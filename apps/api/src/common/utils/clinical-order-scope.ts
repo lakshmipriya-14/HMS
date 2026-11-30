@@ -35,7 +35,9 @@ export async function resolveClinicalOrderScope(prisma: PrismaService, actor: Au
 export async function auditClinicalOrder(tx: Prisma.TransactionClient, actor: AuthUserDto,
   scope: { hospitalId: string; branchId: string }, resource: 'PRESCRIPTION' | 'LAB_ORDER' | 'RADIOLOGY_ORDER', id: string) {
   await tx.auditLog.create({ data: {
-    ...scope, userId: actor.id, userEmail: actor.email, userRole: actor.role,
+    hospitalId: scope.hospitalId,
+    branchId: scope.branchId,
+    userId: actor.id, userEmail: actor.email, userRole: actor.role,
     action: 'CREATE', resource, resourceId: id,
   } });
 }

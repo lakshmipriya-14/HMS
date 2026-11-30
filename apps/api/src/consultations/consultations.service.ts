@@ -39,7 +39,7 @@ export class ConsultationsService {
         throw new BadRequestException('Patient and doctor must match the appointment.');
       }
       const updated = await tx.appointment.updateMany({
-        where: { ...scope, id: appointment.id, status: { in: draft ? ['IN_PROGRESS'] : ['CHECKED_IN', 'IN_PROGRESS'] } },
+        where: { ...scope, id: appointment.id, status: { in: draft ? ['CHECKED_IN', 'WAITING', 'IN_PROGRESS'] : ['CHECKED_IN', 'WAITING', 'CONFIRMED', 'IN_PROGRESS'] } },
         data: draft ? { status: 'IN_PROGRESS' } : { status: 'COMPLETED', completedAt: new Date() },
       });
       if (!updated.count) throw new ConflictException('Only checked-in or in-progress appointments can be completed.');

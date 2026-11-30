@@ -333,4 +333,82 @@ export class UsersService {
 
     return { updatedCount: targetIds.length, isActive };
   }
+
+  async getSelfProfile(actor: AuthUserDto) {
+    const user = await this.prisma.user.findFirst({
+      where: { id: actor.id, hospitalId: actor.hospitalId, deletedAt: null },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        phone: true,
+        avatarUrl: true,
+        hospital: { select: { id: true, name: true } },
+        branch: { select: { id: true, name: true } },
+        employee: {
+          select: {
+            employeeCode: true,
+            designation: true,
+            department: { select: { id: true, name: true, code: true } },
+            branch: { select: { id: true, name: true } },
+          },
+        },
+      },
+    });
+    if (!user) throw new NotFoundException('User profile not found.');
+    return user;
+  }
+
+  async updateSelfPhoto(actor: AuthUserDto, photo: string) {
+    const value = typeof photo === 'string' && photo.startsWith('data:image/') ? photo : null;
+    if (!value) throw new BadRequestException('Choose a valid image.');
+    return this.prisma.user.update({
+      where: { id: actor.id },
+      data: { avatarUrl: value },
+      select: { avatarUrl: true },
+    });
+  }
+
+  async updateSelfProfile(
+    actor: AuthUserDto,
+    dto: { firstName?: string; lastName?: string; phone?: string; email?: string },
+  ) {
+    const normalizedEmail = dto.email !== undefined ? dto.email.trim().toLowerCase() : undefined;
+    if (normalizedEmail !== undefined && (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail))) {
+      throw new BadRequestException('Enter a valid email address.');
+    }
+    try {
+      const updated = await this.prisma.user.update({
+        where: { id: actor.id },
+        data: {
+          ...(dto.firstName !== undefined && dto.firstName.trim() ? { firstName: dto.firstName.trim() } : {}),
+          ...(dto.lastName !== undefined && dto.lastName.trim() ? { lastName: dto.lastName.trim() } : {}),
+          ...(dto.phone !== undefined ? { phone: dto.phone.trim() || null } : {}),
+          ...(normalizedEmail !== undefined ? { email: normalizedEmail } : {}),
+        },
+        select: { id: true, firstName: true, lastName: true, phone: true, email: true, avatarUrl: true },
+      });
+      if (this.prisma.auditLog?.create) {
+        await this.prisma.auditLog.create({
+          data: {
+            hospitalId: actor.hospitalId,
+            branchId: actor.branchId || null,
+            userId: actor.id,
+            userEmail: updated.email,
+            userRole: actor.role,
+            action: 'UPDATE_SELF_PROFILE',
+            resource: 'USER',
+            resourceId: actor.id,
+          },
+        });
+      }
+      return updated;
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('That email address is already used by another account.');
+      }
+      throw error;
+    }
+  }
 }

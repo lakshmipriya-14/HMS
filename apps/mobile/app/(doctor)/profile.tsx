@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -15,90 +15,97 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
 import {
   AlertCircle,
   Briefcase,
   Building2,
-  Calendar,
+  CalendarClock,
   Camera,
   CheckCircle2,
+  ChevronRight,
   Clock,
   CreditCard,
   Edit3,
-  FileText,
   LogOut,
   Mail,
-  MapPin,
   Phone,
-  Plus,
-  ShieldCheck,
   Stethoscope,
   User,
   X,
 } from 'lucide-react-native';
 import { useAuth } from '../../hooks/useAuth';
 import { useDoctorWorkspace } from '../../hooks/useDoctorWorkspace';
-import { apiRequest } from '../../services/api';
+import { mobileApiClient } from '../../services/api';
 import { UyirinaiTheme } from '../../constants/theme';
 
 export default function DoctorProfileScreen() {
   const router = useRouter();
-  const { user, logout } = useAuth();
+  const queryClient = useQueryClient();
+  const { user, logout, updateUser } = useAuth();
   const workspace = useDoctorWorkspace();
   const profile = workspace.data?.profile;
 
-  // Local state
   const [togglingStatus, setTogglingStatus] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [localAvatar, setLocalAvatar] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
   const [photoError, setPhotoError] = useState('');
+  const [photoSuccess, setPhotoSuccess] = useState('');
 
-  // Contact edit modal
+  // Edit profile & experience modal
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [contactPhone, setContactPhone] = useState('');
   const [contactEmail, setContactEmail] = useState('');
-  const [cabinRoom, setCabinRoom] = useState('Cabin 104, OPD Block B');
+  const [cabinRoom, setCabinRoom] = useState('');
+  const [experienceYearsInput, setExperienceYearsInput] = useState('0');
   const [consultationFee, setConsultationFee] = useState('500');
   const [doctorBio, setDoctorBio] = useState('');
   const [savingContact, setSavingContact] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  // Leave Request Modal
-  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
-  const [leaveStartDate, setLeaveStartDate] = useState('');
-  const [leaveEndDate, setLeaveEndDate] = useState('');
-  const [leaveReason, setLeaveReason] = useState('');
-  const [submittingLeave, setSubmittingLeave] = useState(false);
-
-  // Sync profile details when loaded
   useEffect(() => {
     if (profile) {
-      const p = profile as any;
-      if (p.avatarUrl) {
-        setLocalAvatar(p.avatarUrl);
+      setLocalAvatar(profile.avatarUrl || user?.avatarUrl || null);
+      setContactPhone(profile.phone || '');
+      setContactEmail(profile.email || user?.email || '');
+      setCabinRoom(profile.consultationRoom || '');
+      setExperienceYearsInput(String(profile.experienceYears ?? 0));
+      if (profile.consultationFee !== undefined && profile.consultationFee !== null) {
+        setConsultationFee(String(profile.consultationFee));
       }
-      setContactPhone(p.phone || '+91 98765 43210');
-      setContactEmail(p.email || user?.email || 'doctor@uyirinai.test');
-      if (p.consultationFee) {
-        setConsultationFee(String(p.consultationFee));
-      }
-      if (p.bio) {
-        setDoctorBio(p.bio);
-      }
+      setDoctorBio(profile.bio || '');
     }
   }, [profile, user]);
 
+  const invalidateDoctorCaches = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['doctor-workspace'] }),
+      queryClient.invalidateQueries({ queryKey: ['doctors'] }),
+      workspace.refetch(),
+    ]);
+  };
+
   const handlePickPhoto = async () => {
     setPhotoError('');
+    setPhotoSuccess('');
     try {
+      if (Platform.OS !== 'web') {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          setPhotoError('Media library permission is required to choose a profile image.');
+          return;
+        }
+      }
+
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [1, 1],
-        quality: 0.18,
-        base64: Platform.OS !== 'web',
+        quality: 0.4,
+        base64: true,
       });
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
@@ -135,19 +142,23 @@ export default function DoctorProfileScreen() {
             240,
             240
           );
-          dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          dataUrl = canvas.toDataURL('image/jpeg', 0.78);
         } else if (asset.base64) {
-          dataUrl = `data:image/jpeg;base64,${asset.base64}`;
+          const mime = asset.mimeType || 'image/jpeg';
+          dataUrl = `data:${mime};base64,${asset.base64}`;
         }
 
-        if (dataUrl) {
-          setLocalAvatar(dataUrl);
-          await apiRequest('/doctors/me/photo', {
-            method: 'PATCH',
-            body: { photo: dataUrl },
-          });
-          await workspace.refetch();
+        if (!dataUrl) {
+          setPhotoError('Unable to read image data.');
+          return;
         }
+
+        const res = await mobileApiClient.doctor.updatePhoto(dataUrl);
+        const savedAvatar = res?.data?.avatarUrl || dataUrl;
+        setLocalAvatar(savedAvatar);
+        updateUser({ avatarUrl: savedAvatar });
+        await invalidateDoctorCaches();
+        setPhotoSuccess('Profile photo updated.');
       }
     } catch (err) {
       setPhotoError(err instanceof Error ? err.message : 'Photo selection cancelled or failed.');
@@ -157,30 +168,53 @@ export default function DoctorProfileScreen() {
   };
 
   const openEditModal = () => {
+    setSaveError('');
     setSaveSuccess(false);
+    if (profile) {
+      setContactPhone(profile.phone || '');
+      setContactEmail(profile.email || user?.email || '');
+      setCabinRoom(profile.consultationRoom || '');
+      setExperienceYearsInput(String(profile.experienceYears ?? 0));
+      setConsultationFee(String(profile.consultationFee ?? 500));
+      setDoctorBio(profile.bio || '');
+    }
     setEditModalVisible(true);
   };
 
-  const handleSaveContact = async () => {
+  const handleSaveProfile = async () => {
+    setSaveError('');
+    const parsedExp = Number(experienceYearsInput.trim());
+    if (!Number.isFinite(parsedExp) || parsedExp < 0 || parsedExp > 70) {
+      setSaveError('Enter years of experience between 0 and 70.');
+      return;
+    }
+    const parsedFee = Number(consultationFee.trim() || 0);
+    if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+      setSaveError('Enter a valid consultation fee.');
+      return;
+    }
+
     setSavingContact(true);
     try {
-      await apiRequest('/doctors/me/contact', {
-        method: 'PATCH',
-        body: {
-          phone: contactPhone.trim(),
-          email: contactEmail.trim(),
-          consultationFee: parseFloat(consultationFee) || 500,
-          bio: doctorBio.trim(),
-        },
+      await mobileApiClient.doctor.updateProfile({
+        phone: contactPhone.trim(),
+        email: contactEmail.trim(),
+        consultationFee: parsedFee,
+        bio: doctorBio.trim(),
+        experienceYears: Math.round(parsedExp),
+        consultationRoom: cabinRoom.trim(),
+      });
+      updateUser({
+        ...(contactEmail.trim() ? { email: contactEmail.trim().toLowerCase() } : {}),
       });
       setSaveSuccess(true);
-      await workspace.refetch();
+      await invalidateDoctorCaches();
       setTimeout(() => {
         setEditModalVisible(false);
         setSaveSuccess(false);
-      }, 900);
+      }, 700);
     } catch (err) {
-      Alert.alert('Update Failed', err instanceof Error ? err.message : 'Could not save details.');
+      setSaveError(err instanceof Error ? err.message : 'Could not save profile changes.');
     } finally {
       setSavingContact(false);
     }
@@ -190,50 +224,14 @@ export default function DoctorProfileScreen() {
     if (!user?.doctorProfileId || togglingStatus) return;
     setTogglingStatus(true);
     try {
-      await apiRequest(`/doctors/${encodeURIComponent(user.doctorProfileId)}/schedule`, {
-        method: 'PATCH',
-        body: { isAvailableToday: val },
-      });
-      await workspace.refetch();
-      Alert.alert(
-        'Duty Status Updated',
-        val
-          ? 'You are now marked ON DUTY and available for new OPD consultations.'
-          : 'You are now marked OFF DUTY. OPD appointment queue is paused.'
-      );
+      await mobileApiClient.doctor.updateAvailability(val);
+      await invalidateDoctorCaches();
     } catch (err) {
-      Alert.alert('Update Failed', err instanceof Error ? err.message : 'Could not update status.');
+      const msg = err instanceof Error ? err.message : 'Could not update duty status.';
+      if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(msg);
+      else Alert.alert('Update Failed', msg);
     } finally {
       setTogglingStatus(false);
-    }
-  };
-
-  const handleRequestLeave = async () => {
-    if (!leaveStartDate.trim() || !leaveEndDate.trim() || !leaveReason.trim()) {
-      Alert.alert('Required', 'Please fill start date, end date (YYYY-MM-DD), and leave reason.');
-      return;
-    }
-
-    setSubmittingLeave(true);
-    try {
-      await apiRequest('/doctors/me/leaves', {
-        method: 'POST',
-        body: {
-          startDate: leaveStartDate.trim(),
-          endDate: leaveEndDate.trim(),
-          reason: leaveReason.trim(),
-        },
-      });
-      setLeaveModalOpen(false);
-      setLeaveStartDate('');
-      setLeaveEndDate('');
-      setLeaveReason('');
-      await workspace.refetch();
-      Alert.alert('Leave Submitted', 'Leave request recorded and submitted for administrator review.');
-    } catch (err) {
-      Alert.alert('Leave Request Failed', err instanceof Error ? err.message : 'Could not submit leave.');
-    } finally {
-      setSubmittingLeave(false);
     }
   };
 
@@ -255,11 +253,12 @@ export default function DoctorProfileScreen() {
     : 'Dr. Consultant';
 
   const avatarInitial1 = profile?.firstName?.[0] || user?.firstName?.[0] || 'D';
-  const avatarInitial2 = profile?.lastName?.[0] || user?.lastName?.[0] || 'P';
+  const avatarInitial2 = profile?.lastName?.[0] || user?.lastName?.[0] || 'R';
   const avatarInitials = `${avatarInitial1}${avatarInitial2}`.toUpperCase();
-
-  const licenseNum = profile?.licenseNumber || 'TN-MC-38491';
-  const employeeCode = (user as any)?.employeeCode || (profile as any)?.employeeCode || 'EMP-DOC-01';
+  const licenseNum = profile?.licenseNumber || 'N/A';
+  const employeeCode = user?.employeeCode || 'EMP-DOC';
+  const displayedAvatar = localAvatar || profile?.avatarUrl || user?.avatarUrl || null;
+  const experienceYears = profile?.experienceYears ?? 0;
 
   return (
     <ScrollView
@@ -278,7 +277,7 @@ export default function DoctorProfileScreen() {
       {workspace.isLoading && !profile ? (
         <View style={styles.centerBox}>
           <ActivityIndicator size="large" color={UyirinaiTheme.colors.primary} />
-          <Text style={styles.loadingText}>Loading doctor credentials...</Text>
+          <Text style={styles.loadingText}>Loading doctor profile...</Text>
         </View>
       ) : !profile ? (
         <View style={styles.centerBox}>
@@ -287,15 +286,12 @@ export default function DoctorProfileScreen() {
         </View>
       ) : (
         <View style={styles.mobileWrapper}>
-          {/* 1. Profile Photo & Credentials Header Card (Identical to Patient Profile pattern) */}
+          {/* 1. Profile Photo & Credentials Card */}
           <View style={styles.headerCard}>
             <View style={styles.avatarWrapper}>
               <View style={styles.avatarCircle}>
-                {localAvatar || profile.avatarUrl ? (
-                  <Image
-                    source={{ uri: localAvatar || profile.avatarUrl }}
-                    style={styles.avatarImage}
-                  />
+                {displayedAvatar ? (
+                  <Image source={{ uri: displayedAvatar }} style={styles.avatarImage} />
                 ) : (
                   <View style={styles.avatarFallback}>
                     <Text style={styles.avatarInitials}>{avatarInitials}</Text>
@@ -303,12 +299,11 @@ export default function DoctorProfileScreen() {
                 )}
               </View>
 
-              {/* Overlapping Camera Upload Button Badge */}
               <Pressable
                 style={styles.cameraButton}
                 onPress={handlePickPhoto}
                 disabled={photoUploading}
-                accessibilityLabel="Change doctor profile photo"
+                accessibilityLabel="Upload or change doctor profile photo"
               >
                 {photoUploading ? (
                   <ActivityIndicator size="small" color="#FFFFFF" />
@@ -318,36 +313,49 @@ export default function DoctorProfileScreen() {
               </Pressable>
             </View>
 
-            {photoUploading && (
-              <Text style={styles.photoUpdatingText}>Uploading profile picture...</Text>
-            )}
+            {photoUploading && <Text style={styles.photoUpdatingText}>Updating profile picture...</Text>}
             {!!photoError && <Text style={styles.photoErrorText}>{photoError}</Text>}
+            {!!photoSuccess && <Text style={styles.photoSuccessText}>{photoSuccess}</Text>}
 
-            {/* Doctor Full Name */}
             <Text style={styles.profileName}>{doctorName}</Text>
 
-            {/* Medical Registration Number Badge Pill */}
             <View style={styles.badgePill}>
-              <Text style={styles.badgePillText}>REG: {licenseNum}</Text>
+              <Text style={styles.badgePillText}>
+                {profile.specialization} · {experienceYears} yrs exp
+              </Text>
             </View>
 
-            {/* Edit Contact Details Outline Button */}
-            <Pressable style={styles.editHeaderButton} onPress={openEditModal}>
-              <Edit3 size={15} color={UyirinaiTheme.colors.primary} />
-              <Text style={styles.editHeaderButtonText}>Edit Contact Details</Text>
-            </Pressable>
+            <View style={styles.headerActionsRow}>
+              <Pressable style={styles.photoActionButton} onPress={handlePickPhoto} disabled={photoUploading}>
+                <Camera size={14} color={UyirinaiTheme.colors.secondary} />
+                <Text style={styles.photoActionText}>
+                  {displayedAvatar ? 'Change Photo' : 'Upload Photo'}
+                </Text>
+              </Pressable>
+
+              <Pressable style={styles.editHeaderButton} onPress={openEditModal}>
+                <Edit3 size={14} color={UyirinaiTheme.colors.primary} />
+                <Text style={styles.editHeaderButtonText}>Edit Profile & Experience</Text>
+              </Pressable>
+            </View>
           </View>
 
-          {/* 2. Personal Details Section Card */}
+          {/* 2. Personal & Practice Credentials */}
           <View style={styles.sectionCard}>
-            <View style={styles.sectionTitleRow}>
-              <User size={18} color={UyirinaiTheme.colors.primary} />
-              <Text style={styles.sectionTitle}>Personal Details</Text>
+            <View style={styles.sectionHeaderBetween}>
+              <View style={styles.sectionTitleRow}>
+                <User size={18} color={UyirinaiTheme.colors.primary} />
+                <Text style={styles.sectionTitle}>Professional Details</Text>
+              </View>
+              <Pressable style={styles.inlineEditBtn} onPress={openEditModal}>
+                <Edit3 size={14} color={UyirinaiTheme.colors.primary} />
+                <Text style={styles.inlineEditText}>Edit</Text>
+              </Pressable>
             </View>
 
             <View style={styles.detailsGrid}>
               <View style={styles.gridItem}>
-                <Text style={styles.gridLabel}>Full Legal Name</Text>
+                <Text style={styles.gridLabel}>Full Name</Text>
                 <Text style={styles.gridValue}>{doctorName}</Text>
               </View>
 
@@ -369,8 +377,8 @@ export default function DoctorProfileScreen() {
               </View>
 
               <View style={styles.gridItem}>
-                <Text style={styles.gridLabel}>Clinical Experience</Text>
-                <Text style={styles.gridValue}>{profile.experienceYears || 8} Years</Text>
+                <Text style={styles.gridLabel}>Years of Experience</Text>
+                <Text style={styles.gridValueHighlight}>{experienceYears} Years</Text>
               </View>
 
               <View style={styles.gridItem}>
@@ -380,7 +388,7 @@ export default function DoctorProfileScreen() {
 
               <View style={styles.gridItem}>
                 <Text style={styles.gridLabel}>Assigned Branch</Text>
-                <Text style={styles.gridValue}>{profile.branch || 'Madurai Main Branch'}</Text>
+                <Text style={styles.gridValue}>{profile.branch || 'Main Branch'}</Text>
               </View>
 
               <View style={styles.gridItem}>
@@ -388,14 +396,21 @@ export default function DoctorProfileScreen() {
                 <Text style={styles.gridValue}>{employeeCode}</Text>
               </View>
             </View>
+
+            {!!profile.bio && (
+              <View style={styles.bioBox}>
+                <Text style={styles.gridLabel}>Clinical Bio</Text>
+                <Text style={styles.bioText}>{profile.bio}</Text>
+              </View>
+            )}
           </View>
 
-          {/* 3. Contact Information Card */}
+          {/* 3. Contact & Practice Information */}
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeaderBetween}>
               <View style={styles.sectionTitleRow}>
                 <Phone size={18} color={UyirinaiTheme.colors.primary} />
-                <Text style={styles.sectionTitle}>Contact Information</Text>
+                <Text style={styles.sectionTitle}>Contact & Room Info</Text>
               </View>
               <Pressable style={styles.inlineEditBtn} onPress={openEditModal}>
                 <Edit3 size={14} color={UyirinaiTheme.colors.primary} />
@@ -409,7 +424,7 @@ export default function DoctorProfileScreen() {
               </View>
               <View style={styles.contactTextWrap}>
                 <Text style={styles.contactItemLabel}>Primary Contact Phone</Text>
-                <Text style={styles.contactItemValue}>{contactPhone}</Text>
+                <Text style={styles.contactItemValue}>{contactPhone || 'Not recorded'}</Text>
               </View>
             </View>
 
@@ -419,7 +434,7 @@ export default function DoctorProfileScreen() {
               </View>
               <View style={styles.contactTextWrap}>
                 <Text style={styles.contactItemLabel}>Hospital Email</Text>
-                <Text style={styles.contactItemValue}>{contactEmail}</Text>
+                <Text style={styles.contactItemValue}>{contactEmail || 'Not recorded'}</Text>
               </View>
             </View>
 
@@ -428,12 +443,12 @@ export default function DoctorProfileScreen() {
                 <Building2 size={16} color={UyirinaiTheme.colors.primary} />
               </View>
               <View style={styles.contactTextWrap}>
-                <Text style={styles.contactItemLabel}>Consultation Cabin</Text>
-                <Text style={styles.contactItemValue}>{cabinRoom}</Text>
+                <Text style={styles.contactItemLabel}>Consultation Room</Text>
+                <Text style={styles.contactItemValue}>{cabinRoom || 'Not assigned'}</Text>
               </View>
             </View>
 
-            <View style={styles.contactItemRow}>
+            <View style={[styles.contactItemRow, { borderBottomWidth: 0 }]}>
               <View style={styles.contactIconWrap}>
                 <CreditCard size={16} color={UyirinaiTheme.colors.primary} />
               </View>
@@ -448,7 +463,7 @@ export default function DoctorProfileScreen() {
           <View style={styles.sectionCard}>
             <View style={styles.sectionTitleRow}>
               <Stethoscope size={18} color={UyirinaiTheme.colors.primary} />
-              <Text style={styles.sectionTitle}>Duty & Practice Settings</Text>
+              <Text style={styles.sectionTitle}>Duty & Availability</Text>
             </View>
 
             <View style={styles.dutyBox}>
@@ -472,43 +487,22 @@ export default function DoctorProfileScreen() {
               )}
             </View>
 
-            <View style={styles.detailsGrid}>
-              <View style={styles.gridItem}>
-                <Text style={styles.gridLabel}>Slot Duration</Text>
-                <Text style={styles.gridValue}>{profile.consultationDurationMin || 15} Min</Text>
+            <Pressable
+              style={styles.navActionRow}
+              onPress={() => router.push('/(doctor)/schedule')}
+            >
+              <View style={styles.navIconWrap}>
+                <Clock size={16} color={UyirinaiTheme.colors.primary} />
               </View>
-              <View style={styles.gridItem}>
-                <Text style={styles.gridLabel}>IPD Inpatient Access</Text>
-                <Text style={[styles.gridValue, { color: '#047857' }]}>Active Assigned</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.navActionTitle}>Duty Hours & OPD Schedule</Text>
+                <Text style={styles.navActionSub}>View or edit weekly working hours</Text>
               </View>
-            </View>
+              <ChevronRight size={17} color="#94A3B8" />
+            </Pressable>
           </View>
 
-          {/* 5. Working Hours & OPD Schedule */}
-          <View style={styles.sectionCard}>
-            <View style={styles.sectionTitleRow}>
-              <Clock size={18} color={UyirinaiTheme.colors.primary} />
-              <Text style={styles.sectionTitle}>OPD Schedule & Working Days</Text>
-            </View>
-
-            {profile.schedules && profile.schedules.length > 0 ? (
-              profile.schedules.map((s: any) => (
-                <View key={s.id} style={styles.scheduleRow}>
-                  <Text style={styles.schedDay}>{s.dayOfWeek}</Text>
-                  <Text style={styles.schedTime}>
-                    {s.startTime} – {s.endTime}
-                  </Text>
-                </View>
-              ))
-            ) : (
-              <View style={styles.scheduleRow}>
-                <Text style={styles.schedDay}>MONDAY – SATURDAY</Text>
-                <Text style={styles.schedTime}>09:00 AM – 04:00 PM</Text>
-              </View>
-            )}
-          </View>
-
-          {/* 6. Academic Qualifications */}
+          {/* 5. Academic Qualifications */}
           <View style={styles.sectionCard}>
             <View style={styles.sectionTitleRow}>
               <Briefcase size={18} color={UyirinaiTheme.colors.primary} />
@@ -516,7 +510,7 @@ export default function DoctorProfileScreen() {
             </View>
 
             {profile.qualifications && profile.qualifications.length > 0 ? (
-              profile.qualifications.map((q: any) => (
+              profile.qualifications.map((q) => (
                 <View key={q.id} style={styles.qualRow}>
                   <Text style={styles.qualDegree}>{q.degree}</Text>
                   <Text style={styles.qualInst}>
@@ -525,61 +519,36 @@ export default function DoctorProfileScreen() {
                 </View>
               ))
             ) : (
-              <View style={styles.qualRow}>
-                <Text style={styles.qualDegree}>MBBS, MD ({profile.specialization})</Text>
-                <Text style={styles.qualInst}>Madurai Medical College</Text>
-              </View>
+              <Text style={styles.noLeaveText}>No qualifications recorded yet.</Text>
             )}
           </View>
 
-          {/* 7. Leave Management */}
+          {/* 6. Leave Requests & History (Single Unified Section) */}
           <View style={styles.sectionCard}>
-            <View style={styles.sectionHeaderBetween}>
-              <View style={styles.sectionTitleRow}>
-                <Calendar size={18} color={UyirinaiTheme.colors.primary} />
-                <Text style={styles.sectionTitle}>Leave History & Requests</Text>
-              </View>
-              <Pressable
-                style={styles.requestLeaveBtn}
-                onPress={() => setLeaveModalOpen(true)}
-              >
-                <Plus size={12} color="#FFFFFF" />
-                <Text style={styles.requestLeaveBtnText}>Apply Leave</Text>
-              </Pressable>
+            <View style={styles.sectionTitleRow}>
+              <CalendarClock size={18} color={UyirinaiTheme.colors.primary} />
+              <Text style={styles.sectionTitle}>Leave Requests & History</Text>
             </View>
 
-            {profile.leaves && profile.leaves.length > 0 ? (
-              profile.leaves.slice(0, 3).map((l: any) => (
-                <View key={l.id} style={styles.leaveRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.leaveDates}>
-                      {l.startDate?.slice(0, 10)} to {l.endDate?.slice(0, 10)}
-                    </Text>
-                    <Text style={styles.leaveReason}>{l.reason}</Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.leaveBadge,
-                      l.isApproved ? styles.approvedBadge : styles.pendingBadge,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.leaveBadgeText,
-                        l.isApproved ? { color: '#047857' } : { color: '#B45309' },
-                      ]}
-                    >
-                      {l.isApproved ? 'Approved' : 'Pending'}
-                    </Text>
-                  </View>
-                </View>
-              ))
-            ) : (
-              <Text style={styles.noLeaveText}>No leave requests recorded.</Text>
-            )}
+            <Pressable
+              style={styles.navActionRow}
+              accessibilityRole="button"
+              onPress={() => router.push('/(doctor)/leaves')}
+            >
+              <View style={styles.navIconWrap}>
+                <CalendarClock size={16} color={UyirinaiTheme.colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.navActionTitle}>Leave Requests & History</Text>
+                <Text style={styles.navActionSub}>
+                  Submit new leave requests and view approved, pending & rejected leaves ({profile.leaves?.length ?? 0})
+                </Text>
+              </View>
+              <ChevronRight size={17} color="#94A3B8" />
+            </Pressable>
           </View>
 
-          {/* 8. Log Out Button */}
+          {/* 7. Log Out Button */}
           <Pressable
             style={styles.logoutBtn}
             onPress={() => void handleLogout()}
@@ -597,12 +566,12 @@ export default function DoctorProfileScreen() {
         </View>
       )}
 
-      {/* Edit Contact Details Modal */}
+      {/* Edit Profile & Experience Modal */}
       <Modal visible={editModalVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Edit Contact Details</Text>
+              <Text style={styles.modalTitle}>Edit Profile & Practice</Text>
               <Pressable onPress={() => setEditModalVisible(false)} hitSlop={10}>
                 <X size={20} color="#64748B" />
               </Pressable>
@@ -610,16 +579,34 @@ export default function DoctorProfileScreen() {
 
             {saveSuccess ? (
               <View style={styles.successBox}>
-                <CheckCircle2 size={32} color="#059669" />
-                <Text style={styles.successText}>Contact details updated successfully!</Text>
+                <CheckCircle2 size={32} color="#16A34A" />
+                <Text style={styles.successText}>Profile updated successfully!</Text>
               </View>
             ) : (
-              <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 420 }}>
+              <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 450 }}>
+                {!!saveError && (
+                  <View style={styles.errorBanner}>
+                    <AlertCircle size={14} color="#DC2626" />
+                    <Text style={styles.errorBannerText}>{saveError}</Text>
+                  </View>
+                )}
+
+                <View style={styles.modalInputGroup}>
+                  <Text style={styles.modalLabel}>Years of Clinical Experience</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    placeholder="e.g. 8"
+                    value={experienceYearsInput}
+                    onChangeText={setExperienceYearsInput}
+                    keyboardType="numeric"
+                  />
+                </View>
+
                 <View style={styles.modalInputGroup}>
                   <Text style={styles.modalLabel}>Primary Phone Number</Text>
                   <TextInput
                     style={styles.modalInput}
-                    placeholder="+91 98765 43210"
+                    placeholder="+91 ..."
                     value={contactPhone}
                     onChangeText={setContactPhone}
                     keyboardType="phone-pad"
@@ -630,7 +617,7 @@ export default function DoctorProfileScreen() {
                   <Text style={styles.modalLabel}>Hospital Email Address</Text>
                   <TextInput
                     style={styles.modalInput}
-                    placeholder="doctor@uyirinai.test"
+                    placeholder="doctor@hospital.org"
                     value={contactEmail}
                     onChangeText={setContactEmail}
                     keyboardType="email-address"
@@ -639,10 +626,10 @@ export default function DoctorProfileScreen() {
                 </View>
 
                 <View style={styles.modalInputGroup}>
-                  <Text style={styles.modalLabel}>Consultation Cabin / Room</Text>
+                  <Text style={styles.modalLabel}>Consultation Room / Cabin</Text>
                   <TextInput
                     style={styles.modalInput}
-                    placeholder="Room 104, OPD Block B"
+                    placeholder="e.g. Room 104, OPD Block B"
                     value={cabinRoom}
                     onChangeText={setCabinRoom}
                   />
@@ -662,86 +649,28 @@ export default function DoctorProfileScreen() {
                 <View style={styles.modalInputGroup}>
                   <Text style={styles.modalLabel}>Professional Bio / Notes</Text>
                   <TextInput
-                    style={[styles.modalInput, { minHeight: 60 }]}
-                    placeholder="Consultant specialist in outpatient and inpatient clinical care..."
+                    style={[styles.modalInput, { minHeight: 68 }]}
+                    placeholder="Brief clinical background & focus areas..."
                     value={doctorBio}
                     onChangeText={setDoctorBio}
                     multiline
-                    numberOfLines={2}
+                    numberOfLines={3}
                   />
                 </View>
 
                 <Pressable
                   style={styles.modalSubmitBtn}
-                  onPress={handleSaveContact}
+                  onPress={handleSaveProfile}
                   disabled={savingContact}
                 >
                   {savingContact ? (
                     <ActivityIndicator size="small" color="#FFFFFF" />
                   ) : (
-                    <Text style={styles.modalSubmitBtnText}>Save Changes</Text>
+                    <Text style={styles.modalSubmitBtnText}>Save Profile Changes</Text>
                   )}
                 </Pressable>
               </ScrollView>
             )}
-          </View>
-        </View>
-      </Modal>
-
-      {/* Leave Application Modal */}
-      <Modal visible={leaveModalOpen} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Apply for Leave</Text>
-              <Pressable onPress={() => setLeaveModalOpen(false)} hitSlop={10}>
-                <X size={20} color="#64748B" />
-              </Pressable>
-            </View>
-
-            <View style={styles.modalInputGroup}>
-              <Text style={styles.modalLabel}>Start Date (YYYY-MM-DD)</Text>
-              <TextInput
-                style={styles.modalInput}
-                placeholder="2026-12-10"
-                value={leaveStartDate}
-                onChangeText={setLeaveStartDate}
-              />
-            </View>
-
-            <View style={styles.modalInputGroup}>
-              <Text style={styles.modalLabel}>End Date (YYYY-MM-DD)</Text>
-              <TextInput
-                style={styles.modalInput}
-                placeholder="2026-12-12"
-                value={leaveEndDate}
-                onChangeText={setLeaveEndDate}
-              />
-            </View>
-
-            <View style={styles.modalInputGroup}>
-              <Text style={styles.modalLabel}>Reason for Leave</Text>
-              <TextInput
-                style={[styles.modalInput, { minHeight: 60 }]}
-                placeholder="Conference attendance / CME / Personal..."
-                multiline
-                numberOfLines={2}
-                value={leaveReason}
-                onChangeText={setLeaveReason}
-              />
-            </View>
-
-            <Pressable
-              style={styles.modalSubmitBtn}
-              onPress={handleRequestLeave}
-              disabled={submittingLeave}
-            >
-              {submittingLeave ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <Text style={styles.modalSubmitBtnText}>Submit Leave Request</Text>
-              )}
-            </Pressable>
           </View>
         </View>
       </Modal>
@@ -752,22 +681,9 @@ export default function DoctorProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-  },
-  contentContainer: {
-    padding: 16,
-    paddingBottom: 40,
-  },
-  mobileWrapper: {
-    width: '100%',
-    maxWidth: 440,
-    alignSelf: 'center',
-    gap: 14,
-  },
-
-  /* Header Card - Identical to Patient Profile */
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
+  contentContainer: { padding: 16, paddingBottom: 40 },
+  mobileWrapper: { width: '100%', maxWidth: 680, alignSelf: 'center', gap: 14 },
   headerCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: UyirinaiTheme.borderRadius.xl,
@@ -775,69 +691,38 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderColor: UyirinaiTheme.colors.borderDefault,
-    shadowColor: UyirinaiTheme.colors.primaryDark,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 5,
-    elevation: 2,
   },
-  avatarWrapper: {
-    position: 'relative',
-    marginBottom: 12,
-  },
+  avatarWrapper: { position: 'relative', marginBottom: 12 },
   avatarCircle: {
-    width: 90,
-    height: 90,
-    borderRadius: 45,
+    width: 92,
+    height: 92,
+    borderRadius: 46,
     borderWidth: 3,
     borderColor: UyirinaiTheme.colors.primary,
     overflow: 'hidden',
-    backgroundColor: UyirinaiTheme.colors.softLilac,
+    backgroundColor: '#E8F1FC',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarImage: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 45,
-  },
-  avatarFallback: {
-    width: '100%',
-    height: '100%',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: UyirinaiTheme.colors.softLilac,
-  },
-  avatarInitials: {
-    fontSize: 32,
-    fontWeight: '800',
-    color: UyirinaiTheme.colors.primaryDark,
-  },
+  avatarImage: { width: '100%', height: '100%', borderRadius: 46 },
+  avatarFallback: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' },
+  avatarInitials: { fontSize: 32, fontWeight: '800', color: UyirinaiTheme.colors.primaryDark },
   cameraButton: {
     position: 'absolute',
     bottom: 0,
     right: 0,
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: UyirinaiTheme.colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 2,
-    borderColor: UyirinaiTheme.colors.white,
+    borderColor: '#FFFFFF',
   },
-  photoUpdatingText: {
-    fontSize: 12,
-    color: UyirinaiTheme.colors.primary,
-    fontWeight: '600',
-    marginBottom: 6,
-  },
-  photoErrorText: {
-    fontSize: 12,
-    color: UyirinaiTheme.colors.error,
-    fontWeight: '600',
-    marginBottom: 6,
-  },
+  photoUpdatingText: { fontSize: 12, color: UyirinaiTheme.colors.primary, fontWeight: '600', marginBottom: 6 },
+  photoErrorText: { fontSize: 12, color: UyirinaiTheme.colors.error, fontWeight: '600', marginBottom: 6 },
+  photoSuccessText: { fontSize: 12, color: '#16A34A', fontWeight: '700', marginBottom: 6 },
   profileName: {
     fontSize: 20,
     fontWeight: '800',
@@ -846,141 +731,97 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   badgePill: {
-    backgroundColor: '#ECFDF5',
+    backgroundColor: '#E0F2F1',
     borderWidth: 1,
-    borderColor: '#A7F3D0',
+    borderColor: '#B2DFDB',
     paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: 20,
     marginBottom: 12,
   },
-  badgePillText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#047857',
+  badgePillText: { fontSize: 12.5, fontWeight: '700', color: '#00695C' },
+  headerActionsRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
+  photoActionButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 18,
+    backgroundColor: '#E0F2F1',
+    borderWidth: 1,
+    borderColor: '#B2DFDB',
   },
+  photoActionText: { fontSize: 12.5, fontWeight: '700', color: '#00695C' },
   editHeaderButton: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: UyirinaiTheme.colors.softLilac,
-    borderWidth: 1.5,
-    borderColor: UyirinaiTheme.colors.primary,
+    borderRadius: 18,
+    backgroundColor: '#E8F1FC',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
   },
-  editHeaderButtonText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: UyirinaiTheme.colors.primaryDark,
-  },
-
-  /* Section Cards */
+  editHeaderButtonText: { fontSize: 12.5, fontWeight: '700', color: UyirinaiTheme.colors.primary },
   sectionCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: UyirinaiTheme.borderRadius.xl,
     padding: 16,
     borderWidth: 1,
     borderColor: UyirinaiTheme.colors.borderDefault,
-    shadowColor: UyirinaiTheme.colors.primaryDark,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 3,
-    elevation: 1,
   },
-  sectionTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 12,
-  },
+  sectionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
   sectionHeaderBetween: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 12,
   },
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: UyirinaiTheme.colors.textPrimary,
-  },
-  inlineEditBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  inlineEditText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: UyirinaiTheme.colors.primary,
-  },
-
-  /* Grid details */
-  detailsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
+  sectionTitle: { fontSize: 15, fontWeight: '800', color: UyirinaiTheme.colors.textPrimary },
+  inlineEditBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  inlineEditText: { fontSize: 12, fontWeight: '700', color: UyirinaiTheme.colors.primary },
+  detailsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   gridItem: {
     width: '48%',
-    backgroundColor: UyirinaiTheme.colors.secondaryBackground,
-    borderRadius: UyirinaiTheme.borderRadius.md,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
     padding: 10,
     borderWidth: 1,
-    borderColor: UyirinaiTheme.colors.borderLight,
+    borderColor: '#E2E8F0',
   },
-  gridLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: UyirinaiTheme.colors.textMuted,
-    marginBottom: 3,
+  gridLabel: { fontSize: 11, fontWeight: '600', color: '#64748B', marginBottom: 3 },
+  gridValue: { fontSize: 13, fontWeight: '700', color: UyirinaiTheme.colors.textPrimary },
+  gridValueHighlight: { fontSize: 13, fontWeight: '800', color: UyirinaiTheme.colors.primary },
+  bioBox: {
+    marginTop: 10,
+    backgroundColor: '#F8FAFC',
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
-  gridValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: UyirinaiTheme.colors.textPrimary,
-  },
-  gridValueHighlight: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: UyirinaiTheme.colors.primary,
-  },
-
-  /* Contact Items */
+  bioText: { fontSize: 12.5, color: '#334155', lineHeight: 18 },
   contactItemRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingVertical: 9,
     borderBottomWidth: 1,
-    borderBottomColor: UyirinaiTheme.colors.borderLight,
+    borderBottomColor: '#F1F5F9',
   },
   contactIconWrap: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: UyirinaiTheme.colors.softGreen,
+    backgroundColor: '#E8F1FC',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  contactTextWrap: {
-    flex: 1,
-  },
-  contactItemLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: UyirinaiTheme.colors.textMuted,
-    marginBottom: 2,
-  },
-  contactItemValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: UyirinaiTheme.colors.textPrimary,
-  },
-
-  /* Duty Box */
+  contactTextWrap: { flex: 1 },
+  contactItemLabel: { fontSize: 11, fontWeight: '600', color: '#64748B', marginBottom: 2 },
+  contactItemValue: { fontSize: 13, fontWeight: '700', color: UyirinaiTheme.colors.textPrimary },
   dutyBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -990,104 +831,41 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    marginBottom: 12,
+    marginBottom: 10,
   },
-  dutyTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: UyirinaiTheme.colors.textPrimary,
-  },
-  dutySubtitle: {
-    fontSize: 11,
-    color: '#64748B',
-    marginTop: 2,
-  },
-
-  /* Schedules & Qualifications */
-  scheduleRow: {
+  dutyTitle: { fontSize: 13, fontWeight: '700', color: UyirinaiTheme.colors.textPrimary },
+  dutySubtitle: { fontSize: 11, color: '#64748B', marginTop: 2 },
+  navActionRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 7,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F8FAFC',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
-  schedDay: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#334155',
+  navIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#E8F1FC',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  schedTime: {
-    fontSize: 12,
-    color: UyirinaiTheme.colors.primary,
-    fontWeight: '700',
-  },
+  navActionTitle: { fontSize: 13.5, fontWeight: '800', color: UyirinaiTheme.colors.textPrimary },
+  navActionSub: { fontSize: 11.5, color: '#64748B', marginTop: 1 },
   qualRow: {
     backgroundColor: '#F8FAFC',
-    padding: 8,
+    padding: 10,
     borderRadius: 8,
     marginBottom: 6,
     borderWidth: 1,
-    borderColor: '#F1F5F9',
+    borderColor: '#E2E8F0',
   },
-  qualDegree: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: UyirinaiTheme.colors.textPrimary,
-  },
-  qualInst: {
-    fontSize: 11,
-    color: '#64748B',
-  },
-
-  /* Leave Management */
-  requestLeaveBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: UyirinaiTheme.colors.primary,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 6,
-  },
-  requestLeaveBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  leaveRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 7,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F8FAFC',
-    gap: 8,
-  },
-  leaveDates: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: UyirinaiTheme.colors.textPrimary,
-  },
-  leaveReason: {
-    fontSize: 11,
-    color: '#64748B',
-  },
-  leaveBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  approvedBadge: { backgroundColor: '#DCFCE7' },
-  pendingBadge: { backgroundColor: '#FEF3C7' },
-  leaveBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  noLeaveText: {
-    fontSize: 12,
-    color: '#94A3B8',
-  },
-
-  /* Logout Button */
+  qualDegree: { fontSize: 13, fontWeight: '700', color: UyirinaiTheme.colors.textPrimary },
+  qualInst: { fontSize: 11.5, color: '#64748B', marginTop: 2 },
+  noLeaveText: { fontSize: 12, color: '#94A3B8' },
   logoutBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1100,31 +878,20 @@ const styles = StyleSheet.create({
     borderColor: '#FEE2E2',
     marginTop: 4,
   },
-  logoutBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#EF4444',
-  },
-
-  /* Modals */
+  logoutBtnText: { fontSize: 13, fontWeight: '700', color: '#DC2626' },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 16,
   },
   modalContent: {
     backgroundColor: '#FFFFFF',
-    borderRadius: UyirinaiTheme.borderRadius.xl,
+    borderRadius: 16,
     width: '100%',
-    maxWidth: 440,
+    maxWidth: 460,
     padding: 18,
-    shadowColor: UyirinaiTheme.colors.primaryDark,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 10,
-    elevation: 5,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1135,20 +902,9 @@ const styles = StyleSheet.create({
     borderBottomColor: '#F1F5F9',
     marginBottom: 12,
   },
-  modalTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: UyirinaiTheme.colors.textPrimary,
-  },
-  modalInputGroup: {
-    gap: 4,
-    marginBottom: 10,
-  },
-  modalLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#475569',
-  },
+  modalTitle: { fontSize: 16, fontWeight: '800', color: UyirinaiTheme.colors.textPrimary },
+  modalInputGroup: { gap: 4, marginBottom: 10 },
+  modalLabel: { fontSize: 12, fontWeight: '700', color: '#475569' },
   modalInput: {
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
@@ -1166,35 +922,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 8,
   },
-  modalSubmitBtnText: {
-    color: '#FFFFFF',
-    fontWeight: '800',
-    fontSize: 13.5,
-  },
-  successBox: {
+  modalSubmitBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13.5 },
+  successBox: { alignItems: 'center', justifyContent: 'center', paddingVertical: 24, gap: 8 },
+  successText: { fontSize: 14, fontWeight: '700', color: '#16A34A', textAlign: 'center' },
+  errorBanner: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 24,
-    gap: 8,
+    gap: 6,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 8,
+    padding: 8,
+    marginBottom: 10,
   },
-  successText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#059669',
-    textAlign: 'center',
-  },
-
-  centerBox: {
-    padding: 36,
-    alignItems: 'center',
-    gap: 8,
-  },
-  loadingText: {
-    fontSize: 13,
-    color: '#64748B',
-  },
-  errorText: {
-    fontSize: 13,
-    color: UyirinaiTheme.colors.error,
-  },
+  errorBannerText: { fontSize: 12, color: '#991B1B', fontWeight: '600', flex: 1 },
+  centerBox: { padding: 36, alignItems: 'center', gap: 8 },
+  loadingText: { fontSize: 13, color: '#64748B' },
+  errorText: { fontSize: 13, color: UyirinaiTheme.colors.error },
 });

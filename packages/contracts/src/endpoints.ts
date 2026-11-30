@@ -40,6 +40,9 @@ export const API_ENDPOINTS = {
   DOCTORS: {
     BASE: '/doctors',
     WORKSPACE: '/doctors/me/workspace',
+    PROFILE_CONTACT: '/doctors/me/contact',
+    PROFILE_PHOTO: '/doctors/me/photo',
+    AVAILABILITY: '/doctors/me/availability',
     LEAVE_REQUEST: '/doctors/me/leaves',
     INPATIENTS: '/doctors/inpatients',
     ROUNDS: '/doctors/rounds',

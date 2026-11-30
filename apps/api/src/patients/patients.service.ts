@@ -3,7 +3,15 @@ import * as bcrypt from 'bcryptjs';
 import { Injectable, BadRequestException, ConflictException, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { RegisterPatientDto, AuthUserDto, Role, parseAppointmentPreferredDate } from '@multispeciality-hms/contracts';
+import {
+  AppointmentSource,
+  AuthUserDto,
+  BookPatientAppointmentDto,
+  DoctorSlotAvailabilityDto,
+  parseAppointmentPreferredDate,
+  RegisterPatientDto,
+  Role,
+} from '@multispeciality-hms/contracts';
 import { randomToken, tokenDigest } from '../auth/auth.service';
 
 @Injectable()
@@ -66,20 +74,30 @@ export class PatientsService {
         if (!row) throw new NotFoundException('Appointment not found.');
         if (row.status === 'CANCELLED' && cancel) return { id, status: row.status };
         const startsAt = Date.parse(row.appointmentDate.toISOString().slice(0, 10) + 'T' + row.appointmentTime + ':00+05:30');
+        const canPatientReschedule =
+          ['SCHEDULED', 'CONFIRMED'].includes(row.status) && Number.isFinite(startsAt) && startsAt > Date.now();
+        const canReceptionReschedule =
+          !patient && !['COMPLETED', 'CANCELLED', 'NO_SHOW', 'IN_PROGRESS'].includes(row.status);
         if (cancel) {
           if (['COMPLETED', 'IN_PROGRESS', 'NO_SHOW'].includes(row.status)) {
             throw new ConflictException('Consultation is already in progress or completed. Contact Reception.');
           }
-        } else if (row.status !== 'SCHEDULED' || !Number.isFinite(startsAt) || startsAt <= Date.now()) {
+        } else if (patient ? !canPatientReschedule : !canReceptionReschedule) {
           throw new ConflictException('Contact Reception to change this appointment.');
         }
-        const update: Prisma.AppointmentUpdateInput = cancel ? { status: 'CANCELLED' } : {};
+        const update: Prisma.AppointmentUpdateInput = cancel ? { status: 'CANCELLED' } : { status: 'SCHEDULED', checkInAt: null };
+        const previousDateStr = row.appointmentDate.toISOString().slice(0, 10);
+        const previousTimeStr = row.appointmentTime;
         if (!cancel) {
           let date: Date;
           try { date = parseAppointmentPreferredDate(body.date!, new Date()); }
           catch { throw new BadRequestException('Choose a valid date within the next 90 days.'); }
           if (Date.parse(body.date + 'T' + body.time + ':00+05:30') <= Date.now()) throw new BadRequestException('Choose a future time.');
           if (date.getTime() === row.appointmentDate.getTime() && body.time === row.appointmentTime) return { id, status: row.status };
+          if (typeof (tx as any).$queryRaw === 'function') {
+            const lockKey = `apt:${row.doctorId}:${body.date}`;
+            await (tx as any).$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text AS locked`;
+          }
           const dayOfWeek = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' }).format(date).toUpperCase();
           const [hours, leave, bookings] = await Promise.all([
             tx.doctorSchedule.findMany({ where: { doctorId: row.doctorId, dayOfWeek, isActive: true } }),
@@ -154,7 +172,16 @@ export class PatientsService {
             resourceId: id,
             details: {
               appointmentNumber: row.appointmentNumber,
-              cancelledByRole: actor.role,
+              ...(cancel
+                ? { cancelledBy: actor.email, cancelledByRole: actor.role }
+                : {
+                    previousDate: previousDateStr,
+                    previousTime: previousTimeStr,
+                    newDate: dateStr,
+                    newTime: timeStr,
+                    rescheduledBy: actor.email,
+                    rescheduledByRole: actor.role,
+                  }),
               ...(cleanReason ? { reason: cleanReason } : {}),
             },
           },
@@ -175,7 +202,7 @@ export class PatientsService {
     if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > 1000) throw new BadRequestException('Invalid page.');
     const where = { patientId: patient.id, hospitalId: actor.hospitalId };
     const recent = { take: 20, skip: (pageNumber - 1) * 20, orderBy: [{ createdAt: 'desc' as const }, { id: 'asc' as const }] };
-    const doctor = { select: { employee: { select: { user: { select: { firstName: true, lastName: true } } } } } } as const;
+    const doctor = { select: { id: true, employee: { select: { user: { select: { firstName: true, lastName: true } } } } } } as const;
     const branch = {
       select: {
         id: true,
@@ -190,7 +217,8 @@ export class PatientsService {
     const [appointments, consultations, prescriptions, labOrders, radiology, invoices, admissions, vitals] = await Promise.all([
       this.prisma.appointment.findMany({ where, ...recent, select: {
         id: true, appointmentNumber: true, appointmentDate: true, appointmentTime: true, status: true, type: true,
-        source: true, reasonForVisit: true, tokenNumber: true, isPaid: true, doctor, branch, department: { select: { name: true } },
+        source: true, priority: true, doctorId: true, departmentId: true, branchId: true, reasonForVisit: true,
+        tokenNumber: true, isPaid: true, doctor, branch, department: { select: { name: true } },
       } }),
       this.prisma.consultation.findMany({ where: { ...where, status: 'COMPLETED' }, ...recent,
         select: { id: true, appointmentId: true, createdAt: true, diagnosisNotes: true, treatmentPlan: true, followUpDate: true, doctor, branch } }),
@@ -231,8 +259,65 @@ export class PatientsService {
       select: { id: true, labOrderId: true, measuredValue: true, unit: true, referenceRange: true,
         parameter: { select: { parameterName: true } } },
     });
+    let enrichedAppointments = appointments as any[];
+    if (appointments.length > 0 && this.prisma.auditLog?.findMany) {
+      const doctorIds = Array.from(new Set(appointments.map((a: any) => a.doctorId || a.doctor?.id).filter(Boolean))) as string[];
+      const aptIds = appointments.map((a: any) => a.id);
+      const [roomLogs, historyLogs] = await Promise.all([
+        doctorIds.length
+          ? this.prisma.auditLog.findMany({
+              where: { hospitalId: actor.hospitalId, resource: 'DOCTOR', action: 'UPDATE_CLINICAL_SETTINGS', resourceId: { in: doctorIds } },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              select: { resourceId: true, details: true },
+            })
+          : Promise.resolve([]),
+        this.prisma.auditLog.findMany({
+          where: { hospitalId: actor.hospitalId, resource: 'APPOINTMENT', action: { in: ['CANCEL', 'RESCHEDULE'] }, resourceId: { in: aptIds } },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { resourceId: true, action: true, details: true, userEmail: true, userRole: true, createdAt: true },
+        }),
+      ]);
+      const roomMap = new Map<string, string>();
+      for (const l of roomLogs) {
+        if (!l.resourceId || roomMap.has(l.resourceId)) continue;
+        const d = l.details as Record<string, unknown> | null;
+        if (typeof d?.consultationRoom === 'string' && d.consultationRoom.trim()) roomMap.set(l.resourceId, d.consultationRoom.trim());
+      }
+      const reschedMap = new Map<string, any>();
+      const cancelMap = new Map<string, any>();
+      for (const l of historyLogs) {
+        if (!l.resourceId) continue;
+        const d = (l.details && typeof l.details === 'object' && !Array.isArray(l.details) ? l.details : {}) as Record<string, unknown>;
+        if (l.action === 'RESCHEDULE' && !reschedMap.has(l.resourceId)) {
+          reschedMap.set(l.resourceId, {
+            previousDate: typeof d.previousDate === 'string' ? d.previousDate : null,
+            previousTime: typeof d.previousTime === 'string' ? d.previousTime : null,
+            newDate: typeof d.newDate === 'string' ? d.newDate : null,
+            newTime: typeof d.newTime === 'string' ? d.newTime : null,
+            rescheduledAt: l.createdAt.toISOString(),
+            rescheduledByRole: typeof d.rescheduledByRole === 'string' ? d.rescheduledByRole : l.userRole,
+          });
+        }
+        if (l.action === 'CANCEL' && !cancelMap.has(l.resourceId)) {
+          cancelMap.set(l.resourceId, {
+            reason: typeof d.reason === 'string' ? d.reason : null,
+            cancelledAt: l.createdAt.toISOString(),
+            cancelledByRole: typeof d.cancelledByRole === 'string' ? d.cancelledByRole : l.userRole,
+          });
+        }
+      }
+      enrichedAppointments = appointments.map((a: any) => {
+        const docId = a.doctorId || a.doctor?.id;
+        return {
+          ...a,
+          consultationRoom: docId ? roomMap.get(docId) ?? null : null,
+          reschedulingInfo: reschedMap.get(a.id) ?? null,
+          cancellationInfo: cancelMap.get(a.id) ?? null,
+        };
+      });
+    }
     return {
-      patient, appointments, consultations, prescriptions, invoices, vitals,
+      patient, appointments: enrichedAppointments, consultations, prescriptions, invoices, vitals,
       labOrders: labOrders.map((row) => ({ ...row, results: released.filter((result) => result.labOrderId === row.id) })),
       radiology: radiology.map(({ findings, impression, ...row }) => ({
         ...row, findings: row.status === 'REPORT_RELEASED' && row.reportReleasedAt ? findings : null,
@@ -242,6 +327,303 @@ export class PatientsService {
         ...row, dischargeSummary: row.status === 'DISCHARGED' && row.dischargedAt ? dischargeSummary : null,
       })),
     };
+  }
+
+  private toMinutes(value: string): number {
+    const [hours, mins] = value.split(':').map(Number);
+    return hours * 60 + mins;
+  }
+
+  private fromMinutes(total: number): string {
+    const hours = Math.floor(total / 60);
+    const mins = total % 60;
+    return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  }
+
+  async getDoctorSlots(actor: AuthUserDto, doctorId: string, dateStr?: string): Promise<DoctorSlotAvailabilityDto> {
+    await this.ownPatient(actor);
+    if (!doctorId || !dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      throw new BadRequestException('Doctor ID and a valid YYYY-MM-DD date are required.');
+    }
+    const appointmentDate = new Date(dateStr + 'T00:00:00Z');
+    if (!Number.isFinite(appointmentDate.getTime()) || appointmentDate.toISOString().slice(0, 10) !== dateStr) {
+      throw new BadRequestException('Invalid appointment date.');
+    }
+
+    const doctor = await this.prisma.doctor.findFirst({
+      where: {
+        id: doctorId,
+        hospitalId: actor.hospitalId,
+        branch: { isActive: true, deletedAt: null },
+        employee: { user: { isActive: true, deletedAt: null } },
+      },
+      select: { id: true, branchId: true, consultationDurationMin: true, isAvailableToday: true },
+    });
+    if (!doctor) throw new NotFoundException('Doctor not found.');
+
+    const dayOfWeek = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' })
+      .format(appointmentDate)
+      .toUpperCase();
+
+    const [schedules, leave, bookings] = await Promise.all([
+      this.prisma.doctorSchedule.findMany({
+        where: { doctorId: doctor.id, dayOfWeek, isActive: true },
+        orderBy: { startTime: 'asc' },
+      }),
+      this.prisma.doctorLeave.findFirst({
+        where: {
+          doctorId: doctor.id,
+          isApproved: true,
+          startDate: { lte: appointmentDate },
+          endDate: { gte: appointmentDate },
+        },
+        select: { id: true },
+      }),
+      this.prisma.appointment.findMany({
+        where: {
+          doctorId: doctor.id,
+          appointmentDate,
+          status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+        },
+        select: { appointmentTime: true },
+      }),
+    ]);
+
+    const duration = Math.max(10, doctor.consultationDurationMin || 15);
+    const nowMs = Date.now();
+    const bookedMinutes = bookings.map((b) => this.toMinutes(b.appointmentTime));
+    const slots: DoctorSlotAvailabilityDto['slots'] = [];
+    const seen = new Set<string>();
+
+    for (const window of schedules) {
+      const winStart = this.toMinutes(window.startTime);
+      const winEnd = this.toMinutes(window.endTime);
+      const activeInWindow = bookings.filter(
+        (b) => b.appointmentTime >= window.startTime && b.appointmentTime < window.endTime,
+      ).length;
+      const windowFull = activeInWindow >= window.maxPatients;
+
+      for (let m = winStart; m + duration <= winEnd; m += duration) {
+        const time = this.fromMinutes(m);
+        if (seen.has(time)) continue;
+        seen.add(time);
+        const endTime = this.fromMinutes(m + duration);
+        const isPast = new Date(`${dateStr}T${time}:00+05:30`).getTime() <= nowMs;
+        const overlapsBooking = bookedMinutes.some((bm) => Math.abs(bm - m) < duration);
+
+        let reason: DoctorSlotAvailabilityDto['slots'][number]['reason'];
+        if (leave) reason = 'ON_LEAVE';
+        else if (overlapsBooking) reason = 'BOOKED';
+        else if (windowFull) reason = 'CAPACITY_FULL';
+        else if (isPast) reason = 'PAST_TIME';
+
+        slots.push({
+          time,
+          endTime,
+          available: !reason,
+          ...(reason ? { reason } : {}),
+        });
+      }
+    }
+
+    return {
+      doctorId: doctor.id,
+      branchId: doctor.branchId,
+      date: dateStr,
+      dayOfWeek,
+      isOnLeave: !!leave,
+      consultationDurationMin: duration,
+      slots,
+    };
+  }
+
+  async bookAppointment(actor: AuthUserDto, dto: BookPatientAppointmentDto) {
+    const patient = await this.ownPatient(actor);
+    if (!dto || typeof dto.doctorId !== 'string' || typeof dto.appointmentDate !== 'string' || typeof dto.appointmentTime !== 'string') {
+      throw new BadRequestException('Doctor, appointment date, and time slot are required.');
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.appointmentTime)) {
+      throw new BadRequestException('Choose a valid appointment time in HH:mm format.');
+    }
+    let appointmentDate: Date;
+    try {
+      appointmentDate = parseAppointmentPreferredDate(dto.appointmentDate, new Date());
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'Choose a valid appointment date within the next 90 days.');
+    }
+    if (Date.parse(`${dto.appointmentDate}T${dto.appointmentTime}:00+05:30`) <= Date.now()) {
+      throw new BadRequestException('Choose a future appointment date and time.');
+    }
+
+    const doctor = await this.prisma.doctor.findFirst({
+      where: {
+        id: dto.doctorId,
+        hospitalId: actor.hospitalId,
+        ...(dto.branchId ? { branchId: dto.branchId } : {}),
+        branch: { isActive: true, deletedAt: null },
+        employee: { user: { isActive: true, deletedAt: null } },
+      },
+      include: {
+        department: { select: { id: true, name: true, code: true } },
+        branch: { select: { id: true, name: true, address: true, city: true, phone: true, hospital: { select: { id: true, name: true } } } },
+        employee: { select: { userId: true, user: { select: { firstName: true, lastName: true } } } },
+      },
+    });
+    if (!doctor) throw new NotFoundException('Selected doctor or branch is unavailable.');
+
+    const reasonText = (dto.reasonForVisit?.trim() || 'General Consultation').slice(0, 200);
+    const dayOfWeek = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' })
+      .format(appointmentDate)
+      .toUpperCase();
+    const startMinutes = this.toMinutes(dto.appointmentTime);
+    const duration = Math.max(10, doctor.consultationDurationMin || 15);
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        if (typeof (tx as any).$queryRaw === 'function') {
+          const lockKey = `apt:${doctor.id}:${dto.appointmentDate}`;
+          await (tx as any).$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text AS locked`;
+        }
+
+        const [schedules, leave, booked] = await Promise.all([
+          tx.doctorSchedule.findMany({ where: { doctorId: doctor.id, dayOfWeek, isActive: true } }),
+          tx.doctorLeave.findFirst({
+            where: {
+              doctorId: doctor.id,
+              isApproved: true,
+              startDate: { lte: appointmentDate },
+              endDate: { gte: appointmentDate },
+            },
+            select: { id: true },
+          }),
+          tx.appointment.findMany({
+            where: { doctorId: doctor.id, appointmentDate },
+            select: { patientId: true, appointmentTime: true, tokenNumber: true, status: true },
+          }),
+        ]);
+
+        const active = booked.filter(({ status }) => !['CANCELLED', 'NO_SHOW'].includes(status));
+        if (active.some((row) => row.patientId === patient.id && row.appointmentTime === dto.appointmentTime)) {
+          throw new ConflictException('You already have an active appointment at this time.');
+        }
+
+        const window = schedules.find(
+          (slot) => this.toMinutes(slot.startTime) <= startMinutes && startMinutes + duration <= this.toMinutes(slot.endTime),
+        );
+        if (leave || !window) {
+          throw new ConflictException('The doctor is unavailable at that time.');
+        }
+        if (
+          active.some(({ appointmentTime }) => Math.abs(this.toMinutes(appointmentTime) - startMinutes) < duration) ||
+          active.filter(({ appointmentTime }) => appointmentTime >= window.startTime && appointmentTime < window.endTime).length >= window.maxPatients
+        ) {
+          throw new ConflictException('This slot overlaps an existing booking or has reached capacity.');
+        }
+
+        const year = new Date().getFullYear();
+        const prefix = `APT-${year}-`;
+        const latest = await tx.appointment.findFirst({
+          where: { appointmentNumber: { startsWith: prefix } },
+          orderBy: { appointmentNumber: 'desc' },
+          select: { appointmentNumber: true },
+        });
+        const lastSeq = latest?.appointmentNumber ? parseInt(latest.appointmentNumber.slice(prefix.length), 10) || 0 : 0;
+        const count = await tx.appointment.count();
+        const appointmentNumber = `${prefix}${String(Math.max(lastSeq, count) + 1).padStart(4, '0')}`;
+        const tokenNumber = booked.reduce((max, row) => Math.max(max, row.tokenNumber), 0) + 1;
+
+        const created = await tx.appointment.create({
+          data: {
+            appointmentNumber,
+            patientId: patient.id,
+            doctorId: doctor.id,
+            departmentId: doctor.departmentId,
+            appointmentDate,
+            appointmentTime: dto.appointmentTime,
+            tokenNumber,
+            type: dto.appointmentType || 'OPD',
+            source: AppointmentSource.ONLINE_PATIENT,
+            priority: dto.priority || 'ROUTINE',
+            reasonForVisit: reasonText,
+            consultationFee: doctor.consultationFee,
+            status: 'SCHEDULED',
+            isPaid: false,
+            hospitalId: doctor.hospitalId,
+            branchId: doctor.branchId,
+          },
+          include: {
+            patient: { select: { id: true, uhid: true, firstName: true, lastName: true, phone: true, email: true } },
+            department: { select: { id: true, name: true, code: true } },
+            branch: { select: { id: true, name: true, address: true, city: true, phone: true, hospital: { select: { id: true, name: true } } } },
+            doctor: {
+              include: {
+                employee: { include: { user: { select: { firstName: true, lastName: true } } } },
+                department: { select: { id: true, name: true, code: true } },
+              },
+            },
+          },
+        });
+
+        const receptionists = await tx.user.findMany({
+          where: {
+            hospitalId: doctor.hospitalId,
+            isActive: true,
+            deletedAt: null,
+            userRoles: { some: { hospitalId: doctor.hospitalId, branchId: doctor.branchId, role: { name: Role.RECEPTIONIST } } },
+          },
+          select: { id: true },
+        });
+        const docName = `Dr. ${doctor.employee.user.firstName} ${doctor.employee.user.lastName}`;
+        const staffRecipients = Array.from(new Set([doctor.employee.userId, ...receptionists.map((u) => u.id)]));
+
+        if (staffRecipients.length > 0 && tx.notification?.createMany) {
+          await tx.notification.createMany({
+            data: staffRecipients.map((userId) => ({
+              hospitalId: doctor.hospitalId,
+              branchId: doctor.branchId,
+              userId,
+              type: 'APPOINTMENT',
+              title: 'New Online Patient Appointment',
+              message: `${patient.firstName} ${patient.lastName} (${patient.uhid}) booked ${dto.appointmentDate} at ${dto.appointmentTime} IST with ${docName} · Token #${tokenNumber} (${appointmentNumber}).`,
+            })),
+          });
+        }
+        if (tx.notification?.create) {
+          await tx.notification.create({
+            data: {
+              hospitalId: doctor.hospitalId,
+              branchId: doctor.branchId,
+              userId: actor.id,
+              type: 'APPOINTMENT',
+              title: 'Appointment Confirmed',
+              message: `Your appointment (${appointmentNumber}) with ${docName} (${doctor.department.name}) at ${doctor.branch.name} on ${dto.appointmentDate} at ${dto.appointmentTime} IST is scheduled. Token #${tokenNumber}.`,
+            },
+          });
+        }
+        if (tx.auditLog?.create) {
+          await tx.auditLog.create({
+            data: {
+              hospitalId: doctor.hospitalId,
+              branchId: doctor.branchId,
+              userId: actor.id,
+              userEmail: actor.email,
+              userRole: actor.role,
+              action: 'CREATE',
+              resource: 'APPOINTMENT',
+              resourceId: created.id,
+              details: { appointmentNumber, source: AppointmentSource.ONLINE_PATIENT, tokenNumber },
+            },
+          });
+        }
+
+        return created;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2002'].includes(error.code)) {
+        throw new ConflictException('Slot availability changed concurrently. Refresh slots and try again.');
+      }
+      throw error;
+    }
   }
 
   async receptionRequests(actor: AuthUserDto) {
@@ -316,9 +698,9 @@ export class PatientsService {
           { department: { name: { contains: term, mode: 'insensitive' } } },
           { branch: { name: { contains: term, mode: 'insensitive' } } },
         ] }) },
-      orderBy: { id: 'asc' }, take: 50, select: {
+      orderBy: [{ id: 'asc' }], take: 50, select: {
         id: true, designation: true, specialization: true, consultationFee: true, experienceYears: true,
-        gender: true, bio: true, consultationDurationMin: true,
+        gender: true, bio: true, consultationDurationMin: true, isAvailableToday: true,
         department: { select: { id: true, name: true, code: true } }, branch: { select: { id: true, name: true, city: true, address: true, hospital: { select: { name: true } } } },
         employee: { select: { user: { select: { firstName: true, lastName: true, avatarUrl: true, email: true } } } },
         qualifications: { select: { degree: true, institution: true, yearPassed: true } },

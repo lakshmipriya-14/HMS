@@ -57,6 +57,36 @@ export class UsersController {
     };
   }
 
+  @Get('me')
+  @ApiOperation({ summary: 'Get signed-in staff user profile' })
+  async getMe(@CurrentUser() actor: AuthUserDto) {
+    return {
+      message: 'User profile retrieved',
+      data: await this.service.getSelfProfile(actor),
+    };
+  }
+
+  @Patch('me/profile')
+  @ApiOperation({ summary: 'Update contact details for signed-in user' })
+  async updateMyProfile(
+    @CurrentUser() actor: AuthUserDto,
+    @Body() dto: { firstName?: string; lastName?: string; phone?: string; email?: string },
+  ) {
+    return {
+      message: 'Profile updated successfully',
+      data: await this.service.updateSelfProfile(actor, dto),
+    };
+  }
+
+  @Patch('me/photo')
+  @ApiOperation({ summary: 'Update profile photo for signed-in user' })
+  async updateMyPhoto(@CurrentUser() actor: AuthUserDto, @Body('photo') photo: string) {
+    return {
+      message: 'Photo updated',
+      data: await this.service.updateSelfPhoto(actor, photo),
+    };
+  }
+
   @Get(':id')
   @Roles(Role.SUPER_ADMIN, Role.HOSPITAL_ADMIN)
   @RequirePermissions('USERS:VIEW')

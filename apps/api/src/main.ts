@@ -58,7 +58,7 @@ async function bootstrap() {
     customSiteTitle: 'Kizuna HMS - API Documentation',
   });
 
-  const port = process.env.API_PORT || 4000;
+  const port = process.env.API_PORT || 4002;
   const host = process.env.API_HOST && process.env.API_HOST !== 'localhost' ? process.env.API_HOST : '0.0.0.0';
   await app.listen(port, host);
 

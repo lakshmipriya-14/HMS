@@ -12,9 +12,9 @@ const getBaseUrl = (): string => {
       return envUrl;
     }
     if (typeof window !== 'undefined' && window.location && window.location.hostname) {
-      return `http://${window.location.hostname}:4000/api/v1`;
+      return `http://${window.location.hostname}:4002/api/v1`;
     }
-    return 'http://localhost:4000/api/v1';
+    return 'http://localhost:4002/api/v1';
   }
   if (Platform.OS === 'android') {
     if (envUrl) {
@@ -23,9 +23,9 @@ const getBaseUrl = (): string => {
       }
       return envUrl;
     }
-    return 'http://10.0.2.2:4000/api/v1';
+    return 'http://10.0.2.2:4002/api/v1';
   }
-  return envUrl || 'http://localhost:4000/api/v1';
+  return envUrl || 'http://localhost:4002/api/v1';
 };
 
 export const API_BASE_URL = getBaseUrl();

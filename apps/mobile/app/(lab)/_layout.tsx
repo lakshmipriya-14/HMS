@@ -5,7 +5,8 @@ import { FlaskConical, QrCode, AlertTriangle, User } from 'lucide-react-native';
 import { Platform } from 'react-native';
 import { UyirinaiTheme } from '../../constants/theme';
 
-import { StaffHeaderRight } from '../../components/StaffHeaderRight';
+import { LabHeaderRight, LabProfileMenuProvider } from '../../components/LabHeaderRight';
+import { HeaderBackButton } from '../../components/ui/HeaderBackButton';
 
 export default function LabTabsLayout() {
   const bottomInset = Platform.OS === 'web' ? 10 : 12;
@@ -13,18 +14,15 @@ export default function LabTabsLayout() {
 
   return (
     <WorkspaceGate home="/(lab)">
-      <Tabs
-        screenOptions={{
-          headerShown: true,
-          headerStyle: { backgroundColor: UyirinaiTheme.colors.white },
-          headerTintColor: UyirinaiTheme.colors.textPrimary,
-          headerTitleStyle: { fontWeight: '700', fontSize: 17, color: UyirinaiTheme.colors.textPrimary },
-          headerRight: () => (
-            <StaffHeaderRight
-              notificationsRoute="/(lab)"
-              profileRoute="/(lab)/profile"
-            />
-          ),
+      <LabProfileMenuProvider>
+        <Tabs
+          backBehavior="history"
+          screenOptions={{
+            headerShown: true,
+            headerStyle: { backgroundColor: UyirinaiTheme.colors.white },
+            headerTintColor: UyirinaiTheme.colors.textPrimary,
+            headerTitleStyle: { fontWeight: '700', fontSize: 17, color: UyirinaiTheme.colors.textPrimary },
+          headerRight: () => <LabHeaderRight />,
           tabBarActiveTintColor: UyirinaiTheme.colors.primary,
           tabBarInactiveTintColor: UyirinaiTheme.colors.textMuted,
           tabBarStyle: {
@@ -66,7 +64,17 @@ export default function LabTabsLayout() {
             tabBarIcon: ({ color, size }) => <User color={color} size={size} />,
           }}
         />
+        <Tabs.Screen
+          name="notifications"
+          options={{
+            title: 'Notifications',
+            headerTitle: 'Lab Notifications',
+            href: null,
+            headerLeft: () => <HeaderBackButton fallbackHref="/(lab)" />,
+          }}
+        />
       </Tabs>
+      </LabProfileMenuProvider>
     </WorkspaceGate>
   );
 }

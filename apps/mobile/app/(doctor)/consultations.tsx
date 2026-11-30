@@ -54,6 +54,7 @@ export default function DoctorConsultationsScreen() {
     patientId?: string;
     patientName?: string;
     uhid?: string;
+    tokenNumber?: string;
     reason?: string;
   }>();
 
@@ -341,7 +342,8 @@ export default function DoctorConsultationsScreen() {
               <>
                 <Text style={styles.bannerPatientName}>{patientName}</Text>
                 <Text style={styles.bannerPatientMeta}>
-                  UHID: {patientUHID || 'N/A'} {appointmentId ? `· Token #${appointmentId.slice(-3)}` : ''}
+                  UHID: {patientUHID || 'N/A'}{' '}
+                  {params.tokenNumber ? `· Token #${params.tokenNumber}` : appointmentId ? '· Active Encounter' : ''}
                 </Text>
               </>
             ) : (
@@ -863,6 +865,25 @@ export default function DoctorConsultationsScreen() {
               >
                 <Pill size={16} color="#FFFFFF" />
                 <Text style={styles.actionRxBtnText}>Prescribe Medicines (Rx)</Text>
+              </Pressable>
+
+              <Pressable
+                style={[styles.actionRxBtn, { backgroundColor: UyirinaiTheme.colors.secondary }]}
+                onPress={() => {
+                  setSuccessModalOpen(false);
+                  router.push({
+                    pathname: '/(doctor)/investigations',
+                    params: {
+                      patientId,
+                      patientName,
+                      uhid: patientUHID,
+                      mode: 'NEW_ORDER',
+                    },
+                  } as any);
+                }}
+              >
+                <FlaskConical size={16} color="#FFFFFF" />
+                <Text style={styles.actionRxBtnText}>Order Lab Tests / Scans</Text>
               </Pressable>
 
               <View style={{ flexDirection: 'row', gap: 8 }}>

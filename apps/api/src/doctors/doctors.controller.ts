@@ -113,9 +113,24 @@ export class DoctorsController {
       email?: string;
       consultationFee?: number;
       bio?: string;
+      experienceYears?: number;
+      consultationRoom?: string;
     }
   ) {
-    return { message: 'Contact details updated', data: await this.service.updateContact(actor, body) };
+    return { message: 'Profile updated successfully', data: await this.service.updateContact(actor, body) };
+  }
+
+  @Patch('me/availability')
+  @Roles(Role.DOCTOR)
+  @ApiOperation({ summary: 'Toggle consultation availability for the signed-in doctor' })
+  async updateAvailability(
+    @CurrentUser() actor: AuthUserDto,
+    @Body('isAvailableToday') isAvailableToday: boolean,
+  ) {
+    return {
+      message: 'Doctor availability updated successfully',
+      data: await this.service.updateSelfAvailability(actor, isAvailableToday),
+    };
   }
 
   @Get('me/workspace')
@@ -123,6 +138,13 @@ export class DoctorsController {
   @ApiOperation({ summary: 'Read the signed-in doctor profile, schedule and permitted statistics' })
   async workspace(@CurrentUser() actor: AuthUserDto) {
     return { message: 'Doctor workspace retrieved successfully', data: await this.service.workspace(actor) };
+  }
+
+  @Get('me/leaves')
+  @Roles(Role.DOCTOR)
+  @ApiOperation({ summary: 'Get leave requests and leave history for the signed-in doctor' })
+  async getMyLeaves(@CurrentUser() actor: AuthUserDto) {
+    return { message: 'Doctor leave history retrieved successfully', data: await this.service.getMyLeaves(actor) };
   }
 
   @Get('me/patients/:id/history')

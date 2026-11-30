@@ -98,6 +98,24 @@ export default function ReceptionQueueScreen() {
     }
   };
 
+  const handleMarkWaiting = async (item: QueueToken) => {
+    if (checkingInId) return;
+    setCheckingInId(item.id);
+    try {
+      await mobileApiClient.appointments.updateStatus(item.id, 'WAITING');
+      await loadQueue();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to update patient queue status.';
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.alert === 'function') {
+        window.alert(msg);
+      } else {
+        Alert.alert('Status update failed', msg);
+      }
+    } finally {
+      setCheckingInId(null);
+    }
+  };
+
   const filteredTokens = tokens.filter((t) => {
     if (selectedDept !== 'ALL' && t.department !== selectedDept) return false;
     return true;
@@ -137,7 +155,8 @@ export default function ReceptionQueueScreen() {
         renderItem={({ item }) => {
           const isServing = item.status === 'IN_PROGRESS';
           const isCheckedIn = item.status === 'CHECKED_IN';
-          const isScheduled = item.status === 'SCHEDULED';
+          const isWaiting = item.status === 'WAITING';
+          const isCheckInReady = ['SCHEDULED', 'CONFIRMED'].includes(item.status);
           const isWalkIn = item.source === 'RECEPTION_WALK_IN';
 
           return (
@@ -163,16 +182,24 @@ export default function ReceptionQueueScreen() {
                   <View
                     style={[
                       styles.statusBadge,
-                      isServing ? styles.badgeServing : isCheckedIn ? styles.badgeCheckedIn : styles.badgeWait,
+                      isServing ? styles.badgeServing : isCheckedIn || isWaiting ? styles.badgeCheckedIn : styles.badgeWait,
                     ]}
                   >
                     <Text
                       style={[
                         styles.statusText,
-                        isServing ? styles.textServing : isCheckedIn ? styles.textCheckedIn : styles.textWait,
+                        isServing ? styles.textServing : isCheckedIn || isWaiting ? styles.textCheckedIn : styles.textWait,
                       ]}
                     >
-                      {isServing ? 'Serving Now' : isCheckedIn ? 'Checked In' : item.status.replace(/_/g, ' ')}
+                      {isServing
+                        ? 'In Consultation'
+                        : isCheckedIn
+                          ? 'Checked In'
+                          : isWaiting
+                            ? 'Waiting'
+                            : item.status === 'CONFIRMED'
+                              ? 'Confirmed'
+                              : item.status.replace(/_/g, ' ')}
                     </Text>
                   </View>
                   <View style={[styles.sourcePill, isWalkIn ? styles.sourceWalkIn : styles.sourceOnline]}>
@@ -191,7 +218,7 @@ export default function ReceptionQueueScreen() {
                   </Text>
                 </View>
 
-                {isScheduled && (
+                {isCheckInReady && (
                   <TouchableOpacity
                     style={styles.callBtn}
                     disabled={checkingInId === item.id}
@@ -200,6 +227,19 @@ export default function ReceptionQueueScreen() {
                     <UserCheck size={13} color="#1565C0" />
                     <Text style={styles.callBtnText}>
                       {checkingInId === item.id ? 'Checking in...' : 'Check In'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                {isCheckedIn && (
+                  <TouchableOpacity
+                    style={styles.callBtn}
+                    disabled={checkingInId === item.id}
+                    onPress={() => void handleMarkWaiting(item)}
+                  >
+                    <Clock size={13} color="#1565C0" />
+                    <Text style={styles.callBtnText}>
+                      {checkingInId === item.id ? 'Updating...' : 'Mark Waiting'}
                     </Text>
                   </TouchableOpacity>
                 )}

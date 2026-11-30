@@ -17,23 +17,20 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Bell,
   Calendar,
+  CalendarClock,
   ChevronRight,
   Clock,
-  HeartPulse,
   LogOut,
-  Mail,
-  Phone,
   ShieldCheck,
   Stethoscope,
   User,
   X,
-  CheckCircle2,
-  AlertCircle,
 } from 'lucide-react-native';
+import { useQueryClient } from '@tanstack/react-query';
 import { useDoctorWorkspace } from '../hooks/useDoctorWorkspace';
 import { useAuth } from '../hooks/useAuth';
 import { UyirinaiTheme } from '../constants/theme';
-import { apiRequest } from '../services/api';
+import { mobileApiClient } from '../services/api';
 
 interface DoctorProfileMenuContextValue {
   isOpen: boolean;
@@ -46,6 +43,7 @@ const DoctorProfileMenuContext = createContext<DoctorProfileMenuContextValue | u
 
 export function DoctorProfileMenuProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { user, logout } = useAuth();
   const insets = useSafeAreaInsets();
   const [isOpen, setIsOpen] = useState(false);
@@ -62,7 +60,7 @@ export function DoctorProfileMenuProvider({ children }: { children: React.ReactN
   const close = useCallback(() => setIsOpen(false), []);
   const toggle = useCallback(() => setIsOpen((prev) => !prev), []);
 
-  const avatarUrl = profile?.avatarUrl;
+  const avatarUrl = profile?.avatarUrl || user?.avatarUrl || null;
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -100,19 +98,16 @@ export function DoctorProfileMenuProvider({ children }: { children: React.ReactN
   const department = profile?.department || 'Clinical Medicine';
   const branch = profile?.branch || 'Main Campus';
   const licenseNumber = profile?.licenseNumber || 'REG-PENDING';
-  const employeeId = user?.employeeCode || user?.id?.slice(0, 8).toUpperCase() || 'EMP-DOC';
+  const experienceYears = profile?.experienceYears ?? 0;
 
   const handleToggleAvailability = async (newVal: boolean) => {
     if (!user?.doctorProfileId || updatingStatus) return;
     setUpdatingStatus(true);
     try {
-      await apiRequest(`/doctors/${encodeURIComponent(user.doctorProfileId)}/schedule`, {
-        method: 'PATCH',
-        body: { isAvailableToday: newVal },
-      });
-      await workspace.refetch();
+      await mobileApiClient.doctor.updateAvailability(newVal);
+      await queryClient.invalidateQueries({ queryKey: ['doctor-workspace'] });
     } catch {
-      // silent fail or fallback
+      // handled cleanly by state revert on next refetch
     } finally {
       setUpdatingStatus(false);
     }
@@ -240,7 +235,7 @@ export function DoctorProfileMenuProvider({ children }: { children: React.ReactN
                     <View style={styles.detailRow}>
                       <ShieldCheck size={14} color={UyirinaiTheme.colors.primary} />
                       <Text style={styles.detailText} numberOfLines={1}>
-                        Reg: {licenseNumber} · ID: {employeeId}
+                        Reg: {licenseNumber} · {experienceYears} yrs exp
                       </Text>
                     </View>
                     <View style={styles.statusToggleRow}>
@@ -278,10 +273,10 @@ export function DoctorProfileMenuProvider({ children }: { children: React.ReactN
                   <Pressable
                     style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
                     accessibilityRole="button"
-                    onPress={() => handleNavigate('/(doctor)/notifications')}
+                    onPress={() => handleNavigate('/(doctor)/leaves')}
                   >
-                    <Bell size={17} color={UyirinaiTheme.colors.primaryDark} />
-                    <Text style={styles.menuItemText}>Clinical Notifications & Alerts</Text>
+                    <CalendarClock size={17} color={UyirinaiTheme.colors.primaryDark} />
+                    <Text style={styles.menuItemText}>Leave Requests & History</Text>
                     <ChevronRight size={16} color={UyirinaiTheme.colors.textMuted} />
                   </Pressable>
 
@@ -291,7 +286,7 @@ export function DoctorProfileMenuProvider({ children }: { children: React.ReactN
                     onPress={() => handleNavigate('/(doctor)/schedule')}
                   >
                     <Clock size={17} color={UyirinaiTheme.colors.primaryDark} />
-                    <Text style={styles.menuItemText}>Duty Hours & On-Call Schedule</Text>
+                    <Text style={styles.menuItemText}>Duty Hours & Schedule</Text>
                     <ChevronRight size={16} color={UyirinaiTheme.colors.textMuted} />
                   </Pressable>
 
@@ -334,14 +329,19 @@ export function DoctorProfileMenuProvider({ children }: { children: React.ReactN
 
 export function DoctorHeaderRight() {
   const router = useRouter();
+  const { user } = useAuth();
   const profileMenu = useContext(DoctorProfileMenuContext);
   const shakeAnimation = useRef(new Animated.Value(0)).current;
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   const workspace = useDoctorWorkspace();
   const profile = workspace.data?.profile;
-  const avatarUrl = profile?.avatarUrl;
+  const avatarUrl = profile?.avatarUrl || user?.avatarUrl || null;
   const isAvailableToday = profile?.isAvailableToday ?? true;
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [avatarUrl]);
 
   const notifications = workspace.data?.notifications ?? [];
   const unreadCount = notifications.filter((n) => !n.isRead).length;

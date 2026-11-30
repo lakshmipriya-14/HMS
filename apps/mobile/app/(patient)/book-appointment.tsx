@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Modal,
   Platform,
@@ -56,9 +57,19 @@ const DEPARTMENTS = [
   { code: 'NEPH', name: 'Nephrology', icon: Droplets, description: 'Kidney Health' },
 ];
 
-// Predefined visual slot boxes
-const MORNING_SLOTS = ['09:00 AM', '09:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM', '12:00 PM'];
-const EVENING_SLOTS = ['02:00 PM', '02:30 PM', '03:30 PM', '04:30 PM', '05:30 PM', '06:30 PM', '07:30 PM'];
+function getTodayIST(): string {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short' }).format(new Date());
+}
+
+function formatSlot12h(hhmm: string): string {
+  const [hStr, mStr] = (hhmm || '').split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const hour12 = h % 12 || 12;
+  return `${String(hour12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${suffix}`;
+}
 
 export default function BookAppointmentScreen() {
   const router = useRouter();
@@ -73,19 +84,16 @@ export default function BookAppointmentScreen() {
 
   // Step 2: Search & Advanced Filters
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
   const [selectedGender, setSelectedGender] = useState<'ALL' | 'MALE' | 'FEMALE'>('ALL');
   const [minExperience, setMinExperience] = useState<number>(0);
   const [selectedShift, setSelectedShift] = useState<'ALL' | 'MORNING' | 'EVENING'>('ALL');
   const [sortBy, setSortBy] = useState<'EXP_DESC' | 'FEE_ASC'>('EXP_DESC');
 
-  // Step 3: Selected Doctor & Visual Slots
+  // Step 3: Selected Doctor & Real Time Slots
   const [selectedDoctorId, setSelectedDoctorId] = useState<string>('');
-  const [preferredDate, setPreferredDate] = useState<string>(() => {
-    const tmrw = new Date();
-    tmrw.setDate(tmrw.getDate() + 1);
-    return tmrw.toISOString().slice(0, 10);
-  });
-  const [selectedVisualSlot, setSelectedVisualSlot] = useState<string>('10:30 AM');
+  const [preferredDate, setPreferredDate] = useState<string>(() => getTodayIST());
+  const [selectedSlotTime, setSelectedSlotTime] = useState<string>('');
   const [reason, setReason] = useState<string>('');
 
   // Doctor Clinical Profile Modal
@@ -103,10 +111,28 @@ export default function BookAppointmentScreen() {
 
   const doctors = doctorsData ?? [];
 
+  const branches = useMemo(() => {
+    const map = new Map<string, { id: string; name: string }>();
+    doctors.forEach((doc: any) => {
+      const id = doc.branchId || doc.branch?.id;
+      const name = doc.branch?.name;
+      if (id && name && !map.has(id)) {
+        map.set(id, { id, name: doc.branch?.city ? `${name} (${doc.branch.city})` : name });
+      }
+    });
+    return Array.from(map.values());
+  }, [doctors]);
+
   // Filtered Doctors List
   const filteredDoctors = useMemo(() => {
     return doctors
       .filter((doc: any) => {
+        // 0. Hospital branch filter
+        if (selectedBranchId !== 'ALL') {
+          const docBranchId = doc.branchId || doc.branch?.id;
+          if (docBranchId !== selectedBranchId) return false;
+        }
+
         // 1. General vs Specialist
         if (consultationType === 'GENERAL' && doc.designation !== 'GENERAL_PHYSICIAN') {
           return false;
@@ -151,7 +177,8 @@ export default function BookAppointmentScreen() {
           const name = `${docUser?.firstName || ''} ${docUser?.lastName || ''}`.toLowerCase();
           const spec = (doc.specialization || '').toLowerCase();
           const dept = (doc.department?.name || '').toLowerCase();
-          if (!name.includes(q) && !spec.includes(q) && !dept.includes(q)) {
+          const branchName = (doc.branch?.name || '').toLowerCase();
+          if (!name.includes(q) && !spec.includes(q) && !dept.includes(q) && !branchName.includes(q)) {
             return false;
           }
         }
@@ -164,15 +191,58 @@ export default function BookAppointmentScreen() {
         }
         return parseFloat(a.consultationFee || '500') - parseFloat(b.consultationFee || '500');
       });
-  }, [doctors, consultationType, selectedDeptCode, selectedGender, minExperience, selectedShift, searchQuery, sortBy]);
+  }, [doctors, selectedBranchId, consultationType, selectedDeptCode, selectedGender, minExperience, selectedShift, searchQuery, sortBy]);
+
+  const selectedDoctor = doctors.find((d: any) => d.id === selectedDoctorId);
+
+  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(preferredDate.trim());
+  const {
+    data: slotAvailability,
+    isLoading: isLoadingSlots,
+    isError: isSlotsError,
+    error: slotsError,
+    refetch: refetchSlots,
+  } = useQuery({
+    queryKey: ['patient-doctor-slots', selectedDoctorId, preferredDate.trim()],
+    enabled: !!user && !!selectedDoctorId && validDate,
+    queryFn: async () =>
+      (await mobileApiClient.patientPortal.getDoctorSlots(selectedDoctorId, preferredDate.trim())).data,
+  });
+
+  const allSlots = slotAvailability?.slots ?? [];
+  const availableSlots = useMemo(() => allSlots.filter((s) => s.available), [allSlots]);
+
+  useEffect(() => {
+    if (!selectedDoctorId || !validDate) {
+      setSelectedSlotTime('');
+      return;
+    }
+    if (!allSlots.length) {
+      setSelectedSlotTime('');
+      return;
+    }
+    const stillAvailable = availableSlots.some((s) => s.time === selectedSlotTime);
+    if (!stillAvailable) {
+      setSelectedSlotTime(availableSlots[0]?.time ?? '');
+    }
+  }, [selectedDoctorId, validDate, allSlots, availableSlots, selectedSlotTime]);
+
+  const morningSlots = useMemo(() => allSlots.filter((s) => s.time < '12:00'), [allSlots]);
+  const afternoonSlots = useMemo(
+    () => allSlots.filter((s) => s.time >= '12:00' && s.time < '17:00'),
+    [allSlots],
+  );
+  const eveningSlots = useMemo(() => allSlots.filter((s) => s.time >= '17:00'), [allSlots]);
 
   // Booking Mutation
   const bookMutation = useMutation({
     mutationFn: async () => {
-      return await mobileApiClient.patientPortal.requestAppointment({
+      return await mobileApiClient.patientPortal.bookAppointment({
         doctorId: selectedDoctorId,
-        preferredDate: preferredDate.trim(),
-        reason: `${reason.trim() || 'General Consultation'} (Slot: ${selectedVisualSlot})`,
+        branchId: selectedDoctor?.branchId || selectedDoctor?.branch?.id,
+        appointmentDate: preferredDate.trim(),
+        appointmentTime: selectedSlotTime,
+        reasonForVisit: reason.trim() || undefined,
       });
     },
     onSuccess: (res) => {
@@ -180,23 +250,32 @@ export default function BookAppointmentScreen() {
       queryClient.invalidateQueries({ queryKey: ['patient-portal-active-appointments'] });
       queryClient.invalidateQueries({ queryKey: ['patient-portal-home'] });
       queryClient.invalidateQueries({ queryKey: ['patient-notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-doctor-slots', selectedDoctorId, preferredDate.trim()] });
+      queryClient.invalidateQueries({ queryKey: ['doctor-appointments'] });
+      queryClient.invalidateQueries({ queryKey: ['doctor-live-queue'] });
+      queryClient.invalidateQueries({ queryKey: ['reception-appointments'] });
+      queryClient.invalidateQueries({ queryKey: ['reception-queue'] });
     },
     onError: (err) => {
-      Alert.alert('Booking Error', err instanceof Error ? err.message : 'Could not submit appointment request.');
+      Alert.alert('Booking Error', err instanceof Error ? err.message : 'Could not book appointment.');
     },
   });
 
-  const selectedDoctor = doctors.find((d: any) => d.id === selectedDoctorId);
-
-  // Quick Date options
+  // Quick Date options (Today IST + next 6 days)
   const quickDates = useMemo(() => {
+    const todayIso = getTodayIST();
+    const base = new Date(`${todayIso}T00:00:00Z`);
     const list = [];
-    for (let i = 1; i <= 5; i++) {
-      const d = new Date();
-      d.setDate(d.getDate() + i);
+    for (let i = 0; i <= 6; i++) {
+      const d = new Date(base.getTime() + i * 86_400_000);
       const iso = d.toISOString().slice(0, 10);
-      const dayName = i === 1 ? 'Tomorrow' : d.toLocaleDateString('en-US', { weekday: 'short' });
-      const dateNum = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const dayName =
+        i === 0
+          ? 'Today'
+          : i === 1
+            ? 'Tomorrow'
+            : d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+      const dateNum = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
       list.push({ iso, dayName, dateNum });
     }
     return list;
@@ -351,6 +430,34 @@ export default function BookAppointmentScreen() {
             />
           </View>
 
+          {/* Branch Filter Pills */}
+          {branches.length > 0 && (
+            <View style={[styles.pillsRow, { marginBottom: 8 }]}>
+              <Text style={styles.pillLabel}>Branch:</Text>
+              <Pressable
+                style={[styles.pillBtn, selectedBranchId === 'ALL' && styles.pillBtnActive]}
+                onPress={() => setSelectedBranchId('ALL')}
+              >
+                <Text style={[styles.pillBtnText, selectedBranchId === 'ALL' && styles.pillBtnTextActive]}>
+                  All Branches
+                </Text>
+              </Pressable>
+              {branches.map((branch) => (
+                <Pressable
+                  key={branch.id}
+                  style={[styles.pillBtn, selectedBranchId === branch.id && styles.pillBtnActive]}
+                  onPress={() => setSelectedBranchId(branch.id)}
+                >
+                  <Text
+                    style={[styles.pillBtnText, selectedBranchId === branch.id && styles.pillBtnTextActive]}
+                  >
+                    {branch.name}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+
           {/* Gender Filter Pills */}
           <View style={styles.pillsRow}>
             <Text style={styles.pillLabel}>Gender:</Text>
@@ -474,6 +581,7 @@ export default function BookAppointmentScreen() {
                             <Clock size={12} color={UyirinaiTheme.colors.textMuted} />
                             <Text style={styles.timingPillsText}>
                               {schedules[0].startTime} - {schedules[0].endTime} IST
+                              {doc.consultationRoom ? ` · Room ${doc.consultationRoom}` : ''}
                             </Text>
                           </View>
                         )}
@@ -519,19 +627,23 @@ export default function BookAppointmentScreen() {
           )}
         </View>
 
-        {/* 5. VISUAL CONSULTATION DATE & TIME SLOTS */}
+        {/* 5. REAL CONSULTATION DATE & TIME SLOTS */}
         <View style={styles.cardSection}>
-          <Text style={styles.stepTitle}>5. Choose Date & Time Slot</Text>
+          <Text style={styles.stepTitle}>5. Choose Date & Available Slot</Text>
 
           {/* Visual Date Selection Boxes */}
-          <Text style={styles.subLabel}>1. Select Consultation Date:</Text>
-          <View style={styles.dateBoxesGrid}>
+          <Text style={styles.subLabel}>1. Select Consultation Date (IST):</Text>
+          <ScrollView
+            horizontal={true}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.dateScrollRow}
+          >
             {quickDates.map((q) => {
               const isSelected = preferredDate === q.iso;
               return (
                 <Pressable
                   key={q.iso}
-                  style={[styles.dateBox, isSelected && styles.dateBoxActive]}
+                  style={[styles.dateBox, styles.dateBoxScrollItem, isSelected && styles.dateBoxActive]}
                   onPress={() => setPreferredDate(q.iso)}
                 >
                   <Text style={[styles.dateBoxDay, isSelected && styles.dateBoxDayActive]}>
@@ -543,51 +655,190 @@ export default function BookAppointmentScreen() {
                 </Pressable>
               );
             })}
+          </ScrollView>
+
+          <View style={styles.customDateRow}>
+            <Calendar size={14} color={UyirinaiTheme.colors.textMuted} />
+            <Text style={styles.customDateLabel}>Or enter date (YYYY-MM-DD):</Text>
+            <TextInput
+              style={styles.customDateInput}
+              value={preferredDate}
+              onChangeText={setPreferredDate}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={UyirinaiTheme.colors.textMuted}
+              autoCapitalize="none"
+            />
           </View>
 
-          {/* Morning Visual Slot Boxes */}
-          <Text style={[styles.subLabel, { marginTop: 14 }]}>
-            2. Morning Available Slots (09:00 AM - 12:30 PM):
-          </Text>
-          <View style={styles.slotsGrid}>
-            {MORNING_SLOTS.map((slot) => {
-              const isSelected = selectedVisualSlot === slot;
-              return (
-                <Pressable
-                  key={slot}
-                  style={[styles.slotVisualBox, isSelected && styles.slotVisualBoxActive]}
-                  onPress={() => setSelectedVisualSlot(slot)}
-                >
-                  <Text style={[styles.slotVisualText, isSelected && styles.slotVisualTextActive]}>
-                    {slot}
-                  </Text>
-                  {isSelected && <Check size={12} color={UyirinaiTheme.colors.white} strokeWidth={3} />}
-                </Pressable>
-              );
-            })}
-          </View>
+          {!selectedDoctorId ? (
+            <View style={styles.slotNoticeBox}>
+              <Text style={styles.slotNoticeText}>
+                Select a doctor above to check their real-time schedule, branch hours, and open consultation slots.
+              </Text>
+            </View>
+          ) : !validDate ? (
+            <View style={styles.slotNoticeBox}>
+              <Text style={styles.slotNoticeText}>Enter a valid date in YYYY-MM-DD format.</Text>
+            </View>
+          ) : isLoadingSlots ? (
+            <View style={styles.slotLoadingRow}>
+              <ActivityIndicator size="small" color={UyirinaiTheme.colors.primary} />
+              <Text style={styles.slotNoticeText}>Checking doctor availability...</Text>
+            </View>
+          ) : isSlotsError ? (
+            <View style={styles.slotNoticeBox}>
+              <Text style={styles.slotNoticeText}>
+                {slotsError instanceof Error ? slotsError.message : 'Unable to load available slots.'}
+              </Text>
+              <Pressable onPress={() => refetchSlots()} style={{ marginTop: 6 }}>
+                <Text style={styles.clearFilterText}>Retry Slot Check</Text>
+              </Pressable>
+            </View>
+          ) : slotAvailability?.isOnLeave ? (
+            <View style={styles.slotWarnBox}>
+              <Text style={styles.slotWarnText}>
+                This doctor is on approved leave on {preferredDate}. Please select another date or doctor.
+              </Text>
+            </View>
+          ) : allSlots.length === 0 ? (
+            <View style={styles.slotWarnBox}>
+              <Text style={styles.slotWarnText}>
+                No active consultation hours are scheduled for {slotAvailability?.dayOfWeek || 'this date'}. Choose another day.
+              </Text>
+            </View>
+          ) : (
+            <>
+              {morningSlots.length > 0 && (
+                <>
+                  <Text style={[styles.subLabel, { marginTop: 14 }]}>2. Morning Slots:</Text>
+                  <View style={styles.slotsGrid}>
+                    {morningSlots.map((slot) => {
+                      const isSelected = selectedSlotTime === slot.time && slot.available;
+                      return (
+                        <Pressable
+                          key={slot.time}
+                          disabled={!slot.available}
+                          style={[
+                            styles.slotVisualBox,
+                            isSelected && styles.slotVisualBoxActive,
+                            !slot.available && styles.slotVisualBoxDisabled,
+                          ]}
+                          onPress={() => setSelectedSlotTime(slot.time)}
+                        >
+                          <Text
+                            style={[
+                              styles.slotVisualText,
+                              isSelected && styles.slotVisualTextActive,
+                              !slot.available && styles.slotVisualTextDisabled,
+                            ]}
+                          >
+                            {formatSlot12h(slot.time)}
+                          </Text>
+                          {!slot.available ? (
+                            <Text style={styles.slotReasonTag}>
+                              {slot.reason === 'BOOKED' ? 'Booked' : slot.reason === 'CAPACITY_FULL' ? 'Full' : 'Past'}
+                            </Text>
+                          ) : isSelected ? (
+                            <Check size={12} color={UyirinaiTheme.colors.white} strokeWidth={3} />
+                          ) : null}
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              )}
 
-          {/* Afternoon / Evening Visual Slot Boxes */}
-          <Text style={[styles.subLabel, { marginTop: 14 }]}>
-            3. Afternoon & Evening Slots (02:00 PM - 08:00 PM):
-          </Text>
-          <View style={styles.slotsGrid}>
-            {EVENING_SLOTS.map((slot) => {
-              const isSelected = selectedVisualSlot === slot;
-              return (
-                <Pressable
-                  key={slot}
-                  style={[styles.slotVisualBox, isSelected && styles.slotVisualBoxActive]}
-                  onPress={() => setSelectedVisualSlot(slot)}
-                >
-                  <Text style={[styles.slotVisualText, isSelected && styles.slotVisualTextActive]}>
-                    {slot}
+              {afternoonSlots.length > 0 && (
+                <>
+                  <Text style={[styles.subLabel, { marginTop: 14 }]}>
+                    {morningSlots.length > 0 ? '3. Afternoon Slots:' : '2. Afternoon Slots:'}
                   </Text>
-                  {isSelected && <Check size={12} color={UyirinaiTheme.colors.white} strokeWidth={3} />}
-                </Pressable>
-              );
-            })}
-          </View>
+                  <View style={styles.slotsGrid}>
+                    {afternoonSlots.map((slot) => {
+                      const isSelected = selectedSlotTime === slot.time && slot.available;
+                      return (
+                        <Pressable
+                          key={slot.time}
+                          disabled={!slot.available}
+                          style={[
+                            styles.slotVisualBox,
+                            isSelected && styles.slotVisualBoxActive,
+                            !slot.available && styles.slotVisualBoxDisabled,
+                          ]}
+                          onPress={() => setSelectedSlotTime(slot.time)}
+                        >
+                          <Text
+                            style={[
+                              styles.slotVisualText,
+                              isSelected && styles.slotVisualTextActive,
+                              !slot.available && styles.slotVisualTextDisabled,
+                            ]}
+                          >
+                            {formatSlot12h(slot.time)}
+                          </Text>
+                          {!slot.available ? (
+                            <Text style={styles.slotReasonTag}>
+                              {slot.reason === 'BOOKED' ? 'Booked' : slot.reason === 'CAPACITY_FULL' ? 'Full' : 'Past'}
+                            </Text>
+                          ) : isSelected ? (
+                            <Check size={12} color={UyirinaiTheme.colors.white} strokeWidth={3} />
+                          ) : null}
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              )}
+
+              {eveningSlots.length > 0 && (
+                <>
+                  <Text style={[styles.subLabel, { marginTop: 14 }]}>Evening Slots:</Text>
+                  <View style={styles.slotsGrid}>
+                    {eveningSlots.map((slot) => {
+                      const isSelected = selectedSlotTime === slot.time && slot.available;
+                      return (
+                        <Pressable
+                          key={slot.time}
+                          disabled={!slot.available}
+                          style={[
+                            styles.slotVisualBox,
+                            isSelected && styles.slotVisualBoxActive,
+                            !slot.available && styles.slotVisualBoxDisabled,
+                          ]}
+                          onPress={() => setSelectedSlotTime(slot.time)}
+                        >
+                          <Text
+                            style={[
+                              styles.slotVisualText,
+                              isSelected && styles.slotVisualTextActive,
+                              !slot.available && styles.slotVisualTextDisabled,
+                            ]}
+                          >
+                            {formatSlot12h(slot.time)}
+                          </Text>
+                          {!slot.available ? (
+                            <Text style={styles.slotReasonTag}>
+                              {slot.reason === 'BOOKED' ? 'Booked' : slot.reason === 'CAPACITY_FULL' ? 'Full' : 'Past'}
+                            </Text>
+                          ) : isSelected ? (
+                            <Check size={12} color={UyirinaiTheme.colors.white} strokeWidth={3} />
+                          ) : null}
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              )}
+
+              {availableSlots.length === 0 && (
+                <View style={styles.slotWarnBox}>
+                  <Text style={styles.slotWarnText}>
+                    All slots on {preferredDate} are booked or past. Please choose another date.
+                  </Text>
+                </View>
+              )}
+            </>
+          )}
         </View>
 
         {/* 6. REASON FOR CONSULTATION */}
@@ -612,22 +863,25 @@ export default function BookAppointmentScreen() {
           <Pressable
             style={[
               styles.primaryBookingBtn,
-              (!selectedDoctorId || !preferredDate || bookMutation.isPending) && styles.primaryBookingBtnDisabled,
+              (!selectedDoctorId || !validDate || !selectedSlotTime || bookMutation.isPending) &&
+                styles.primaryBookingBtnDisabled,
             ]}
             onPress={() => bookMutation.mutate()}
-            disabled={!selectedDoctorId || !preferredDate || bookMutation.isPending}
+            disabled={!selectedDoctorId || !validDate || !selectedSlotTime || bookMutation.isPending}
           >
             <Text style={styles.primaryBookingBtnText}>
               {bookMutation.isPending
-                ? 'Routing to Department Admin...'
-                : `Confirm Booking with Dr. ${
-                    selectedDoctor?.employee?.user?.firstName || 'Selected Doctor'
-                  }`}
+                ? 'Booking Appointment...'
+                : selectedSlotTime && selectedDoctor
+                  ? `Confirm Booking (${formatSlot12h(selectedSlotTime)})`
+                  : `Confirm Booking with Dr. ${
+                      selectedDoctor?.employee?.user?.firstName || 'Selected Doctor'
+                    }`}
             </Text>
           </Pressable>
 
           <Text style={styles.submissionNotice}>
-            Your request will be scheduled by the Department Admin & Reception. Both doctor and patient receive instant in-app alerts.
+            Appointments are confirmed against real doctor hours & branch rooms. Both doctor and reception are notified immediately.
           </Text>
         </View>
       </ScrollView>
@@ -737,27 +991,6 @@ export default function BookAppointmentScreen() {
                   )}
                 </View>
 
-                {/* Visual Slots Picker Inside Modal */}
-                <View style={styles.sheetSection}>
-                  <Text style={styles.sheetSectionHeading}>Select Your Time Slot:</Text>
-                  <View style={styles.slotsGrid}>
-                    {MORNING_SLOTS.slice(0, 4).concat(EVENING_SLOTS.slice(0, 4)).map((slot) => {
-                      const isSel = selectedVisualSlot === slot;
-                      return (
-                        <Pressable
-                          key={slot}
-                          style={[styles.slotVisualBox, isSel && styles.slotVisualBoxActive]}
-                          onPress={() => setSelectedVisualSlot(slot)}
-                        >
-                          <Text style={[styles.slotVisualText, isSel && styles.slotVisualTextActive]}>
-                            {slot}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-
                 {/* Modal Select Doctor CTA */}
                 <Pressable
                   style={styles.sheetCtaBtn}
@@ -767,7 +1000,7 @@ export default function BookAppointmentScreen() {
                   }}
                 >
                   <Text style={styles.sheetCtaBtnText}>
-                    Select Dr. {profileDoctor.employee?.user?.firstName} for Booking
+                    Select Dr. {profileDoctor.employee?.user?.firstName} & Choose Time Slot
                   </Text>
                 </Pressable>
               </ScrollView>
@@ -786,20 +1019,33 @@ export default function BookAppointmentScreen() {
               <CheckCircle2 size={46} color={UyirinaiTheme.colors.white} />
             </View>
 
-            <Text style={styles.successHeading}>Appointment Booked!</Text>
+            <Text style={styles.successHeading}>Appointment Confirmed!</Text>
             <Text style={styles.successBody}>
-              Your consultation request with{' '}
+              Your appointment with{' '}
               <Text style={{ fontWeight: '800', color: UyirinaiTheme.colors.primaryDark }}>
                 Dr. {selectedDoctor?.employee?.user?.firstName || 'Doctor'}
               </Text>{' '}
-              on <Text style={{ fontWeight: '800' }}>{preferredDate}</Text> at{' '}
-              <Text style={{ fontWeight: '800' }}>{selectedVisualSlot}</Text> has been forwarded to
-              the Department Admin for scheduling.
+              at{' '}
+              <Text style={{ fontWeight: '700' }}>
+                {bookingSuccessData?.branch?.name || selectedDoctor?.branch?.name || 'Hospital Branch'}
+              </Text>{' '}
+              is scheduled for <Text style={{ fontWeight: '800' }}>{preferredDate}</Text> at{' '}
+              <Text style={{ fontWeight: '800' }}>
+                {formatSlot12h(bookingSuccessData?.appointmentTime || selectedSlotTime)} IST
+              </Text>
+              .
             </Text>
 
             <View style={styles.bookingRefCard}>
-              <Text style={styles.bookingRefTitle}>Request Reference Number</Text>
-              <Text style={styles.bookingRefCode}>{bookingSuccessData?.id || 'KZN-REQ-0042'}</Text>
+              <Text style={styles.bookingRefTitle}>Appointment & Queue Token</Text>
+              <Text style={styles.bookingRefCode}>
+                {bookingSuccessData?.appointmentNumber || bookingSuccessData?.id}
+                {bookingSuccessData?.tokenNumber ? ` · Token #${bookingSuccessData.tokenNumber}` : ''}
+              </Text>
+              <Text style={styles.bookingStatusSub}>
+                Status: {bookingSuccessData?.status || 'SCHEDULED'}
+                {bookingSuccessData?.consultationRoom ? ` · Room ${bookingSuccessData.consultationRoom}` : ''}
+              </Text>
             </View>
 
             <Pressable
@@ -1593,6 +1839,97 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: UyirinaiTheme.colors.primaryDark,
     marginTop: 2,
+  },
+  dateScrollRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingBottom: 4,
+  },
+  dateBoxScrollItem: {
+    flex: 0,
+    minWidth: 74,
+    paddingHorizontal: 10,
+  },
+  customDateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    backgroundColor: UyirinaiTheme.colors.backgroundSecondary,
+    borderWidth: 1,
+    borderColor: UyirinaiTheme.colors.border,
+    borderRadius: UyirinaiTheme.borderRadius.md,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  customDateLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: UyirinaiTheme.colors.textSecondary,
+  },
+  customDateInput: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: UyirinaiTheme.colors.textPrimary,
+    paddingVertical: 2,
+  },
+  slotLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 14,
+    padding: 12,
+    backgroundColor: UyirinaiTheme.colors.backgroundSecondary,
+    borderRadius: UyirinaiTheme.borderRadius.md,
+  },
+  slotNoticeBox: {
+    marginTop: 14,
+    padding: 12,
+    borderRadius: UyirinaiTheme.borderRadius.md,
+    backgroundColor: UyirinaiTheme.colors.backgroundSecondary,
+    borderWidth: 1,
+    borderColor: UyirinaiTheme.colors.border,
+  },
+  slotNoticeText: {
+    fontSize: 12,
+    color: UyirinaiTheme.colors.textSecondary,
+    lineHeight: 17,
+  },
+  slotWarnBox: {
+    marginTop: 14,
+    padding: 12,
+    borderRadius: UyirinaiTheme.borderRadius.md,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  slotWarnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
+    lineHeight: 17,
+  },
+  slotVisualBoxDisabled: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#E2E8F0',
+    opacity: 0.65,
+  },
+  slotVisualTextDisabled: {
+    color: UyirinaiTheme.colors.textMuted,
+    textDecorationLine: 'line-through',
+  },
+  slotReasonTag: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: UyirinaiTheme.colors.textMuted,
+    textTransform: 'uppercase',
+  },
+  bookingStatusSub: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: UyirinaiTheme.colors.success,
+    marginTop: 4,
   },
   successActionBtn: {
     backgroundColor: UyirinaiTheme.colors.primaryDark,

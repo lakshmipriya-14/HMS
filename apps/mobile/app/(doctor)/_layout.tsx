@@ -13,7 +13,7 @@ import {
   DoctorHeaderRight,
   DoctorProfileMenuProvider,
 } from '../../components/DoctorHeaderRight';
-import { HeaderBackButton } from '../../components/ui/HeaderBackButton';
+import { DoctorHeaderLeft, DoctorNavHistoryProvider } from '../../components/DoctorHeaderLeft';
 import { UyirinaiTheme } from '../../constants/theme';
 
 export default function DoctorTabsLayout() {
@@ -25,23 +25,26 @@ export default function DoctorTabsLayout() {
   return (
     <WorkspaceGate home="/(doctor)">
       <DoctorProfileMenuProvider>
-        <Tabs
-          initialRouteName="index"
-          screenOptions={{
-            headerShown: true,
-            headerStyle: {
-              backgroundColor: UyirinaiTheme.colors.white,
-              borderBottomWidth: 1,
-              borderBottomColor: UyirinaiTheme.colors.borderLight,
-            },
-            headerTintColor: UyirinaiTheme.colors.textPrimary,
-            headerTitleAlign: 'left',
-            headerTitleStyle: {
-              fontWeight: '700',
-              fontSize: 17,
-              color: UyirinaiTheme.colors.textPrimary,
-            },
-            headerRight: () => <DoctorHeaderRight />,
+        <DoctorNavHistoryProvider>
+          <Tabs
+            initialRouteName="index"
+            backBehavior="history"
+            screenOptions={{
+              headerShown: true,
+              headerStyle: {
+                backgroundColor: UyirinaiTheme.colors.white,
+                borderBottomWidth: 1,
+                borderBottomColor: UyirinaiTheme.colors.borderLight,
+              },
+              headerTintColor: UyirinaiTheme.colors.textPrimary,
+              headerTitleAlign: 'left',
+              headerTitleStyle: {
+                fontWeight: '700',
+                fontSize: 17,
+                color: UyirinaiTheme.colors.textPrimary,
+              },
+              headerLeft: () => <DoctorHeaderLeft />,
+              headerRight: () => <DoctorHeaderRight />,
             tabBarActiveTintColor: UyirinaiTheme.colors.primary,
             tabBarInactiveTintColor: UyirinaiTheme.colors.textMuted,
             tabBarStyle: {
@@ -78,12 +81,12 @@ export default function DoctorTabsLayout() {
             }}
           />
 
-          {/* 2. OPD Appointments & Queue */}
+          {/* 2. Appointment Management */}
           <Tabs.Screen
             name="appointments"
             options={{
-              title: 'OPD Queue',
-              headerTitle: "Today's OPD Queue",
+              title: 'Appointments',
+              headerTitle: 'Appointment Management',
               tabBarIcon: ({ color, size }) => <Calendar color={color} size={size} />,
             }}
           />
@@ -117,7 +120,7 @@ export default function DoctorTabsLayout() {
               title: 'Consultation',
               headerTitle: 'Clinical Encounter',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)/appointments" />,
             }}
           />
 
@@ -128,7 +131,7 @@ export default function DoctorTabsLayout() {
               title: 'Prescriptions',
               headerTitle: 'Digital Prescription Pad',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)/consultations" />,
             }}
           />
 
@@ -139,7 +142,7 @@ export default function DoctorTabsLayout() {
               title: 'Investigations',
               headerTitle: 'Diagnostic Orders & Reports',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)" />,
             }}
           />
 
@@ -150,7 +153,7 @@ export default function DoctorTabsLayout() {
               title: 'Surgery OT',
               headerTitle: 'Operation Theatre Schedule',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)" />,
             }}
           />
 
@@ -161,7 +164,7 @@ export default function DoctorTabsLayout() {
               title: 'Reports',
               headerTitle: 'Clinical Reports & Statistics',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)" />,
             }}
           />
 
@@ -172,7 +175,7 @@ export default function DoctorTabsLayout() {
               title: 'Alerts',
               headerTitle: 'Clinical Alerts & Notifications',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)" />,
             }}
           />
 
@@ -183,7 +186,7 @@ export default function DoctorTabsLayout() {
               title: 'Profile',
               headerTitle: 'Doctor Profile & Availability',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)" />,
             }}
           />
 
@@ -194,7 +197,7 @@ export default function DoctorTabsLayout() {
               title: 'Schedule',
               headerTitle: 'Duty Schedule & Hours',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)/profile" />,
             }}
           />
 
@@ -205,10 +208,33 @@ export default function DoctorTabsLayout() {
               title: 'Patient History',
               headerTitle: 'Clinical Medical Record',
               href: null,
-              headerLeft: () => <HeaderBackButton fallbackHref="/(doctor)/patients" />,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)/patients" />,
             }}
           />
-        </Tabs>
+
+          {/* Live Patient Queue */}
+          <Tabs.Screen
+            name="live-queue"
+            options={{
+              title: 'Live Queue',
+              headerTitle: 'OPD Live Queue',
+              href: null,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)/appointments" />,
+            }}
+          />
+
+          {/* Leave Requests & History */}
+          <Tabs.Screen
+            name="leaves"
+            options={{
+              title: 'Leave Requests & History',
+              headerTitle: 'Leave Requests & History',
+              href: null,
+              headerLeft: () => <DoctorHeaderLeft showBack fallbackHref="/(doctor)/profile" />,
+            }}
+          />
+          </Tabs>
+        </DoctorNavHistoryProvider>
       </DoctorProfileMenuProvider>
     </WorkspaceGate>
   );

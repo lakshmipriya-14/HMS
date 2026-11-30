@@ -36,7 +36,7 @@ import {
 import { apiRequest } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
 
-export type LabDepartment = 'Hematology' | 'Biochemistry' | 'Clinical Pathology' | 'Microbiology';
+export type LabDepartment = 'ALL' | 'Hematology' | 'Biochemistry' | 'Clinical Pathology' | 'Microbiology' | string;
 export type LabFilter = 'ALL' | 'PENDING_COLLECTION' | 'IN_PROCESSING' | 'RESULTS_READY' | 'AUTHORIZED';
 
 export interface TestParameter {
@@ -70,7 +70,7 @@ export interface LabOrder {
   doctorName: string;
   department: string;
   priority: 'ROUTINE' | 'URGENT' | 'STAT_EMERGENCY';
-  status: 'ORDERED' | 'COLLECTED' | 'RECEIVED_IN_LAB' | 'PROCESSING' | 'COMPLETED' | 'REJECTED';
+  status: string;
   rejectionReason?: string;
   rejectionNotes?: string;
   clinicalNotes?: string;
@@ -142,7 +142,7 @@ export default function LabWorklistScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   // Filters & Tabs
-  const [selectedDept, setSelectedDept] = useState<LabDepartment>('Hematology');
+  const [selectedDept, setSelectedDept] = useState<LabDepartment>('ALL');
   const [selectedFilter, setSelectedFilter] = useState<LabFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -178,36 +178,50 @@ export default function LabWorklistScreen() {
       if (res?.data && Array.isArray(res.data)) {
         // Map backend orders to our full LabOrder interface
         const mapped: LabOrder[] = res.data.map((o: any, idx: number) => {
+          const resultByParam = new Map<string, any>();
+          for (const r of o.results || []) {
+            if (r.parameterId) resultByParam.set(r.parameterId, r);
+          }
+
           const defaultItems: LabOrderItem[] = (o.orderItems || []).map((oi: any) => ({
             id: oi.id || `oi-${idx}`,
             testId: oi.labTestId || oi.labTest?.id || `lt-${idx}`,
             testName: oi.labTest?.name || oi.testName || 'Laboratory Test',
-            category: (oi.labTest?.category as LabDepartment) || 'Hematology',
+            category: oi.labTest?.category || 'Hematology',
             tubeType: 'EDTA (Purple Top)',
-            specimenType: oi.labTest?.specimenType || 'Venous Blood',
-            parameters: (oi.labTest?.parameters || []).map((p: any) => ({
-              id: p.id,
-              name: p.name,
-              unit: p.unit || '',
-              referenceRange: p.referenceRange || '',
-              measuredValue: '',
-              isAbnormal: false,
-              isCritical: false,
-            })),
+            specimenType: oi.labTest?.sampleType || 'Venous Blood',
+            parameters: (oi.labTest?.parameters || []).map((p: any) => {
+              const existingRes = resultByParam.get(p.id);
+              const refStr =
+                p.normalRangeStr ||
+                p.referenceRange ||
+                (p.referenceLow != null && p.referenceHigh != null ? `${p.referenceLow} - ${p.referenceHigh}` : '');
+              return {
+                id: p.id,
+                name: p.parameterName || p.name || 'Parameter',
+                unit: existingRes?.unit || p.unit || '',
+                referenceRange: existingRes?.referenceRange || refStr,
+                measuredValue: existingRes?.measuredValue || '',
+                isAbnormal: Boolean(existingRes?.isAbnormal),
+                isCritical: Boolean(existingRes?.isCritical),
+              };
+            }),
           }));
 
           return {
             id: o.id,
             orderNumber: o.orderNumber || `LAB-2026-${String(idx + 1).padStart(4, '0')}`,
             barcode: o.barcode || `BAR-${Date.now().toString().slice(-6)}`,
-            uhid: o.patient?.uhid || 'KZN-2026-0000',
+            uhid: o.patient?.uhid || '—',
             patientName: `${o.patient?.firstName || 'Patient'} ${o.patient?.lastName || ''}`.trim(),
             patientGender: o.patient?.gender || 'Unknown',
             patientAge: o.patient?.dateOfBirth ? Math.floor((Date.now() - new Date(o.patient.dateOfBirth).getTime()) / (365.25 * 24 * 3600 * 1000)) : 45,
             doctorName: o.doctor?.employee?.user ? `Dr. ${o.doctor.employee.user.firstName} ${o.doctor.employee.user.lastName}` : 'Ordering clinician unavailable',
             department: 'Clinical OPD / IPD',
             priority: o.priority || 'ROUTINE',
-            status: o.status || 'ORDERED',
+            status: o.workflowStatus || o.status || 'ORDERED',
+            reportReleasedAt: o.reportReleasedAt ? String(o.reportReleasedAt).slice(0, 10) : undefined,
+            releasedBy: o.releasedBy ? `${o.releasedBy.firstName} ${o.releasedBy.lastName}` : undefined,
             clinicalNotes: o.clinicalNotes || '',
             items: defaultItems,
           };
@@ -285,23 +299,19 @@ export default function LabWorklistScreen() {
   const handleSubmitRejection = async () => {
     if (!selectedOrder) return;
     setIsSubmittingRejection(true);
-
-    // Update state defensively
-    setOrders((prev) =>
-      prev.map((o) =>
-        o.id === selectedOrder.id
-          ? {
-              ...o,
-              status: 'REJECTED',
-              rejectionReason,
-              rejectionNotes: rejectionNotes || `Specimen rejected due to ${rejectionReason}. Phlebotomy recollection order flagged.`,
-            }
-          : o
-      )
-    );
-    setIsSubmittingRejection(false);
-    setRejectionModalVisible(false);
-    Alert.alert('Specimen Rejected', `Specimen marked as REJECTED (${rejectionReason}). Nursing & Phlebotomy team notified for recollection.`);
+    try {
+      await apiRequest(`/laboratory/orders/${selectedOrder.id}/status`, {
+        method: 'POST',
+        body: { status: 'REJECTED', reason: `${rejectionReason}${rejectionNotes ? `: ${rejectionNotes}` : ''}` },
+      });
+      await loadWorklist();
+      setRejectionModalVisible(false);
+      Alert.alert('Specimen Rejected', `Specimen marked as REJECTED (${rejectionReason}).`);
+    } catch (err) {
+      Alert.alert('Rejection Failed', err instanceof Error ? err.message : 'Unable to reject specimen.');
+    } finally {
+      setIsSubmittingRejection(false);
+    }
   };
 
   // Open 2-Stage Result Entry & Verification Modal
@@ -343,15 +353,29 @@ export default function LabWorklistScreen() {
     if (!resultsOrder) return;
     setIsSubmittingResults(true);
 
-    const resultsPayload = Object.entries(parameterDrafts).map(([paramId, d]) => ({
-      testParameterId: paramId,
-      measuredValue: d.value,
-      unit: '',
-      referenceRange: '',
-      isAbnormal: d.isAbnormal,
-      isCritical: d.isCritical,
-      remarks: d.panicMessage,
-    }));
+    const paramLookup = new Map<string, TestParameter>();
+    resultsOrder.items.forEach((it) => it.parameters.forEach((p) => paramLookup.set(p.id, p)));
+
+    const resultsPayload = Object.entries(parameterDrafts)
+      .filter(([, d]) => String(d.value || '').trim().length > 0)
+      .map(([paramId, d]) => {
+        const meta = paramLookup.get(paramId);
+        return {
+          testParameterId: paramId,
+          measuredValue: String(d.value).trim(),
+          unit: meta?.unit || '',
+          referenceRange: meta?.referenceRange || '',
+          isAbnormal: d.isAbnormal,
+          isCritical: d.isCritical,
+          remarks: d.panicMessage,
+        };
+      });
+
+    if (resultsPayload.length === 0) {
+      setIsSubmittingResults(false);
+      Alert.alert('Required', 'Enter at least one test parameter value before saving.');
+      return;
+    }
 
     try {
       await apiRequest(`/laboratory/orders/${resultsOrder.id}/results`, {
@@ -360,10 +384,14 @@ export default function LabWorklistScreen() {
           orderId: resultsOrder.id,
           results: resultsPayload,
           technicianNotes: techNotes,
+          submitForVerification: true,
         },
       });
-    } catch {
-      // Defensive fallback
+      await loadWorklist();
+    } catch (err) {
+      setIsSubmittingResults(false);
+      Alert.alert('Save Failed', err instanceof Error ? err.message : 'Unable to save results.');
+      return;
     }
 
     // Check if any panic flag is active
@@ -388,7 +416,7 @@ export default function LabWorklistScreen() {
           }));
           return {
             ...o,
-            status: 'PROCESSING',
+            status: 'AWAITING_VERIFICATION',
             resultsEnteredAt: 'Just now',
             technicianNotes: techNotes,
             items: updatedItems,
@@ -397,16 +425,17 @@ export default function LabWorklistScreen() {
         return o;
       })
     );
+    setResultsOrder((prev) => (prev ? { ...prev, status: 'AWAITING_VERIFICATION' } : prev));
 
     setIsSubmittingResults(false);
     if (hasPanic) {
       Alert.alert(
         'CRITICAL PANIC VALUE DETECTED!',
-        'Life-threatening abnormal result entered. Automatic panic badges activated. Treat as STAT EMERGENCY and notify treating doctor immediately.',
+        'Values saved and submitted for Pathologist Verification. Treat as STAT EMERGENCY and alert treating doctor immediately.',
         [{ text: 'Acknowledge' }]
       );
     } else {
-      Alert.alert('Results Saved', 'Stage 1 Technician values recorded successfully. Ready for Pathologist Verification & Release.');
+      Alert.alert('Results Submitted', 'Results saved and awaiting Pathologist / Lab In-charge Verification & Release.');
     }
   };
 
@@ -418,29 +447,20 @@ export default function LabWorklistScreen() {
       await apiRequest(`/laboratory/orders/${resultsOrder.id}/release`, {
         method: 'POST',
       });
-    } catch {
-      // Defensive
+      await loadWorklist();
+    } catch (err) {
+      setIsReleasingReport(false);
+      Alert.alert('Release Failed', err instanceof Error ? err.message : 'Save test results first or check verification permissions.');
+      return;
     }
 
     const doctorSignature = user?.firstName
-      ? `Dr. ${user.firstName} ${user.lastName || ''}, MD Pathologist`
-      : 'Dr. R. Vasudevan, MD Pathologist (Lic #TN-MED-3921)';
+      ? `${user.firstName} ${user.lastName || ''}`
+      : 'Authorized Pathologist';
 
-    setOrders((prev) =>
-      prev.map((o) =>
-        o.id === resultsOrder.id
-          ? {
-              ...o,
-              status: 'COMPLETED',
-              reportReleasedAt: 'Just now',
-              releasedBy: doctorSignature,
-            }
-          : o
-      )
-    );
     setIsReleasingReport(false);
     setResultsModalVisible(false);
-    Alert.alert('Diagnostic Report Released', `Official laboratory report signed by ${doctorSignature} and released to Doctor Portal & Patient Medical Records.`);
+    Alert.alert('Diagnostic Report Published', `Verified laboratory report authorized by ${doctorSignature} and published to Doctor & Patient Medical Records.`);
   };
 
   // Doctor Emergency Notification Handshake
@@ -457,18 +477,18 @@ export default function LabWorklistScreen() {
   // Filtered Orders Calculation
   const filteredOrders = useMemo(() => {
     return orders.filter((order) => {
-      // Department filter: check if any item belongs to selected department
-      const matchesDept = order.items.some((i) => i.category === selectedDept);
+      // Department filter: check ALL or matching category case-insensitively
+      const matchesDept =
+        selectedDept === 'ALL' ||
+        order.items.some((i) => String(i.category || '').toUpperCase().includes(String(selectedDept).toUpperCase()));
       if (!matchesDept) return false;
 
       // Status chip filter
-      if (selectedFilter === 'PENDING_COLLECTION' && order.status !== 'ORDERED') return false;
-      if (selectedFilter === 'IN_PROCESSING' && order.status !== 'COLLECTED' && order.status !== 'PROCESSING' && order.status !== 'RECEIVED_IN_LAB') return false;
-      if (selectedFilter === 'RESULTS_READY') {
-        const hasValues = order.items.some((i) => i.parameters.some((p) => p.measuredValue));
-        if (!hasValues || order.status === 'COMPLETED') return false;
-      }
-      if (selectedFilter === 'AUTHORIZED' && order.status !== 'COMPLETED') return false;
+      const st = String(order.status || '').toUpperCase();
+      if (selectedFilter === 'PENDING_COLLECTION' && !['ORDERED', 'SAMPLE_COLLECTION_PENDING', 'SCHEDULED'].includes(st)) return false;
+      if (selectedFilter === 'IN_PROCESSING' && !['COLLECTED', 'PROCESSING', 'RECEIVED_IN_LAB'].includes(st)) return false;
+      if (selectedFilter === 'RESULTS_READY' && !['RESULTS_ENTERED', 'AWAITING_VERIFICATION', 'VERIFIED'].includes(st)) return false;
+      if (selectedFilter === 'AUTHORIZED' && !['COMPLETED', 'PUBLISHED', 'REPORT_AMENDED'].includes(st)) return false;
 
       // Search query
       if (searchQuery.trim()) {
@@ -567,7 +587,7 @@ export default function LabWorklistScreen() {
 
           {/* Departmental Tabs */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.deptTabsRow}>
-            {(['Hematology', 'Biochemistry', 'Clinical Pathology', 'Microbiology'] as LabDepartment[]).map((dept) => {
+            {(['ALL', 'Hematology', 'Biochemistry', 'Clinical Pathology', 'Microbiology'] as LabDepartment[]).map((dept) => {
               const isActive = selectedDept === dept;
               return (
                 <TouchableOpacity
@@ -575,7 +595,9 @@ export default function LabWorklistScreen() {
                   style={[styles.deptTab, isActive && styles.deptTabActive]}
                   onPress={() => setSelectedDept(dept)}
                 >
-                  <Text style={[styles.deptTabText, isActive && styles.deptTabTextActive]}>{dept}</Text>
+                  <Text style={[styles.deptTabText, isActive && styles.deptTabTextActive]}>
+                    {dept === 'ALL' ? 'All Sections' : dept}
+                  </Text>
                 </TouchableOpacity>
               );
             })}
@@ -619,9 +641,10 @@ export default function LabWorklistScreen() {
         ) : (
           filteredOrders.map((order) => {
             const isPanic = hasOrderPanic(order);
-            const isCollected = order.status !== 'ORDERED';
-            const isCompleted = order.status === 'COMPLETED';
-            const isRejected = order.status === 'REJECTED';
+            const upperStatus = String(order.status || '').toUpperCase();
+            const isCollected = !['ORDERED', 'PAYMENT_PENDING', 'SCHEDULED', 'SAMPLE_COLLECTION_PENDING'].includes(upperStatus);
+            const isCompleted = ['COMPLETED', 'PUBLISHED', 'REPORT_AMENDED'].includes(upperStatus);
+            const isRejected = ['REJECTED', 'VERIFICATION_REJECTED', 'CANCELLED'].includes(upperStatus);
 
             return (
               <View
@@ -1130,10 +1153,12 @@ export default function LabWorklistScreen() {
                       1-Tap verified clinical authorization. Releases official NABL diagnostic report to the Doctor EMR, Inpatient Nursing chart, and Patient Health Portal.
                     </Text>
 
-                    {resultsOrder.status === 'COMPLETED' ? (
+                    {['COMPLETED', 'PUBLISHED', 'REPORT_AMENDED'].includes(String(resultsOrder.status || '').toUpperCase()) ? (
                       <View style={styles.alreadyReleasedBox}>
                         <CheckCircle2 size={18} color="#1565C0" />
-                        <Text style={styles.alreadyReleasedText}>Report Officially Released by {resultsOrder.releasedBy}</Text>
+                        <Text style={styles.alreadyReleasedText}>
+                          Report Officially Released{resultsOrder.releasedBy ? ` by ${resultsOrder.releasedBy}` : ''}
+                        </Text>
                       </View>
                     ) : (
                       <TouchableOpacity
@@ -1206,17 +1231,39 @@ function getStatusTextStyle(status: string) {
 }
 
 function formatStatusLabel(status: string) {
-  switch (status) {
+  switch (String(status || '').toUpperCase()) {
     case 'ORDERED':
-      return 'Pending Collection';
+      return 'Ordered';
+    case 'PAYMENT_PENDING':
+      return 'Payment Pending';
+    case 'SCHEDULED':
+      return 'Scheduled';
+    case 'SAMPLE_COLLECTION_PENDING':
+      return 'Sample Collection Pending';
     case 'COLLECTED':
-      return 'Sample Collected';
+      return 'Collected';
     case 'PROCESSING':
-      return 'In Processing';
+    case 'RECEIVED_IN_LAB':
+      return 'Processing';
+    case 'RESULTS_ENTERED':
+      return 'Results Entered';
+    case 'AWAITING_VERIFICATION':
+      return 'Awaiting Verification';
+    case 'VERIFICATION_REJECTED':
+      return 'Verification Rejected';
+    case 'VERIFIED':
+      return 'Verified';
+    case 'PUBLISHED':
     case 'COMPLETED':
-      return 'Authorized & Released';
+      return 'Published';
+    case 'CANCELLED':
+      return 'Cancelled';
+    case 'PARTIALLY_COMPLETED':
+      return 'Partially Completed';
+    case 'REPORT_AMENDED':
+      return 'Report Amended';
     case 'REJECTED':
-      return 'Rejected';
+      return 'Sample Rejected';
     default:
       return status;
   }
@@ -1373,7 +1420,6 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: '#E8F1FC', borderColor: '#FDBA74' },
   chipText: { fontSize: 11, color: '#64748B', fontWeight: '500' },
   chipTextActive: { color: '#1565C0', fontWeight: '700' },
-  orderList: { flex: 1, padding: 16 },
   loadingContainer: { alignItems: 'center', justifyContent: 'center', padding: 40 },
   loadingText: { marginTop: 10, fontSize: 13, color: '#64748B' },
   emptyContainer: { alignItems: 'center', justifyContent: 'center', padding: 40 },

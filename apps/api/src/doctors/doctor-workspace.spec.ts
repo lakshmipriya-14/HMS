@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AuthUserDto, Role } from '@multispeciality-hms/contracts';
 import { ConsultationsService } from '../consultations/consultations.service';
+import { AppointmentsService } from '../appointments/appointments.service';
 import { resolveClinicalOrderScope } from '../common/utils/clinical-order-scope';
 import { PrismaService } from '../prisma/prisma.service';
 import { DoctorsService } from './doctors.service';
@@ -83,5 +84,135 @@ describe('Doctor workspace boundaries', () => {
     const prisma = { $transaction: (callback: (db: typeof tx) => unknown) => callback(tx) } as unknown as PrismaService;
     await expect(new ConsultationsService(prisma).create(dto, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('persists doctor experienceYears and consultationRoom via self profile update', async () => {
+    const userUpdate = jest.fn().mockResolvedValue({ id: actor.id });
+    const doctorUpdate = jest.fn().mockResolvedValue({ id: actor.doctorProfileId, experienceYears: 12 });
+    const auditCreate = jest.fn().mockResolvedValue({ id: 'audit-1' });
+    const tx = {
+      user: { update: userUpdate },
+      doctor: { update: doctorUpdate },
+      auditLog: { create: auditCreate },
+    };
+    const prisma = {
+      doctor: { findFirst: jest.fn().mockResolvedValue({ id: actor.doctorProfileId, hospitalId: actor.hospitalId, branchId: actor.branchId }) },
+      $transaction: (callback: (db: typeof tx) => unknown) => callback(tx),
+    } as unknown as PrismaService;
+
+    await expect(
+      new DoctorsService(prisma).updateContact(actor, { experienceYears: 12, consultationRoom: 'Room 204' }),
+    ).resolves.toEqual({ success: true });
+    expect(doctorUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ experienceYears: 12 }),
+    }));
+    expect(auditCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        action: 'UPDATE_CLINICAL_SETTINGS',
+        resource: 'DOCTOR',
+        details: { consultationRoom: 'Room 204' },
+      }),
+    }));
+  });
+
+  it('returns approved, pending, and rejected leave history with remarks and duration', async () => {
+    const prisma = {
+      doctor: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: actor.doctorProfileId,
+          hospitalId: actor.hospitalId,
+          employee: { user: { firstName: 'Demo', lastName: 'Doctor' } },
+          leaves: [
+            {
+              id: 'leave-app',
+              startDate: new Date('2026-12-01T00:00:00Z'),
+              endDate: new Date('2026-12-03T00:00:00Z'),
+              reason: 'Medical Conference',
+              isApproved: true,
+              createdAt: new Date('2026-11-25T00:00:00Z'),
+            },
+          ],
+        }),
+      },
+      auditLog: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            resourceId: 'leave-app',
+            action: 'APPROVE',
+            details: { doctorId: actor.doctorProfileId, notes: 'Approved by Admin' },
+            userEmail: 'admin@demo.test',
+            createdAt: new Date('2026-11-26T00:00:00Z'),
+          },
+          {
+            resourceId: 'leave-rej',
+            action: 'REJECT',
+            details: {
+              doctorId: actor.doctorProfileId,
+              startDate: '2026-12-10T00:00:00.000Z',
+              endDate: '2026-12-11T00:00:00.000Z',
+              leaveReason: 'Personal leave',
+              notes: 'OPD coverage needed',
+            },
+            userEmail: 'admin@demo.test',
+            createdAt: new Date('2026-11-27T00:00:00Z'),
+          },
+        ]),
+      },
+    } as unknown as PrismaService;
+
+    const history = await new DoctorsService(prisma).getMyLeaves(actor);
+    expect(history).toHaveLength(2);
+    const rejected = history.find((l) => l.id === 'leave-rej');
+    const approved = history.find((l) => l.id === 'leave-app');
+    expect(rejected).toMatchObject({ status: 'REJECTED', durationDays: 2, remarks: 'OPD coverage needed', reason: 'Personal leave' });
+    expect(approved).toMatchObject({ status: 'APPROVED', durationDays: 3, remarks: 'Approved by Admin' });
+  });
+
+  it('enriches doctor appointments with room, cancellation, and rescheduling info', async () => {
+    const prisma = {
+      appointment: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'apt-1',
+            doctorId: actor.doctorProfileId,
+            hospitalId: actor.hospitalId,
+            status: 'CANCELLED',
+            reasonForVisit: 'Checkup [Cancelled: Patient unavailable]',
+            doctor: { employee: { user: { firstName: 'Demo', lastName: 'Doctor' } } },
+          },
+        ]),
+      },
+      auditLog: {
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([{ resourceId: actor.doctorProfileId, details: { consultationRoom: 'Cabin 12' } }])
+          .mockResolvedValueOnce([
+            {
+              resourceId: 'apt-1',
+              action: 'CANCEL',
+              details: { reason: 'Patient unavailable', cancelledByRole: 'PATIENT' },
+              userEmail: 'patient@demo.test',
+              userRole: 'PATIENT',
+              createdAt: new Date('2026-11-29T10:00:00Z'),
+            },
+            {
+              resourceId: 'apt-1',
+              action: 'RESCHEDULE',
+              details: { previousDate: '2026-11-28', previousTime: '09:30', newDate: '2026-11-30', newTime: '10:30' },
+              userEmail: 'reception@demo.test',
+              userRole: 'RECEPTIONIST',
+              createdAt: new Date('2026-11-28T09:00:00Z'),
+            },
+          ]),
+      },
+    } as unknown as PrismaService;
+
+    const list = await new AppointmentsService(prisma).findAll(actor, { doctorId: actor.doctorProfileId });
+    expect(list[0]).toMatchObject({
+      consultationRoom: 'Cabin 12',
+      cleanReasonForVisit: 'Checkup',
+      cancellationInfo: expect.objectContaining({ reason: 'Patient unavailable', cancelledByRole: 'PATIENT' }),
+      reschedulingInfo: expect.objectContaining({ previousDate: '2026-11-28', previousTime: '09:30' }),
+    });
   });
 });

@@ -3,7 +3,7 @@ import { PatientsService } from './patients.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RequirePermissions, Roles, Scoped } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
-import { RegisterPatientDto, Role, AuthUserDto, UpdatePatientDto } from '@multispeciality-hms/contracts';
+import { RegisterPatientDto, Role, AuthUserDto, UpdatePatientDto, BookPatientAppointmentDto } from '@multispeciality-hms/contracts';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 
 @ApiTags('Patients')
@@ -93,6 +93,30 @@ export class PatientsController {
     return { message: 'Patient portal retrieved', data: await this.service.portalDoctors(actor, search) };
   }
 
+  @Get('me/doctors/:doctorId/slots')
+  @Roles(Role.PATIENT)
+  @ApiOperation({ summary: 'Get real available consultation time slots for a doctor on a given date' })
+  async doctorSlots(
+    @CurrentUser() actor: AuthUserDto,
+    @Param('doctorId') doctorId: string,
+    @Query('date') date?: string,
+  ) {
+    return {
+      message: 'Available consultation slots retrieved',
+      data: await this.service.getDoctorSlots(actor, doctorId, date),
+    };
+  }
+
+  @Post('me/appointments')
+  @Roles(Role.PATIENT)
+  @ApiOperation({ summary: 'Book a confirmed appointment slot directly as a patient' })
+  async bookAppointment(@CurrentUser() actor: AuthUserDto, @Body() body: BookPatientAppointmentDto) {
+    return {
+      message: 'Appointment booked successfully',
+      data: await this.service.bookAppointment(actor, body),
+    };
+  }
+
   @Post('me/appointment-requests')
   @Roles(Role.PATIENT)
   async requestAppointment(@CurrentUser() actor: AuthUserDto, @Body() body: { doctorId?: string; preferredDate?: string; reason?: string }) {
@@ -108,15 +132,21 @@ export class PatientsController {
   @Patch('reception/appointments/:id')
   @Roles(Role.RECEPTIONIST)
   @RequirePermissions('APPOINTMENTS:UPDATE')
-  async receptionAppointmentChange(@CurrentUser() actor: AuthUserDto, @Param('id') id: string,
-    @Body() body: { action?: string; date?: string; time?: string }) {
+  async receptionAppointmentChange(
+    @CurrentUser() actor: AuthUserDto,
+    @Param('id') id: string,
+    @Body() body: { action?: string; date?: string; time?: string; reason?: string },
+  ) {
     return { message: 'Appointment updated', data: await this.service.changeAppointment(actor, id, body) };
   }
 
   @Patch('me/appointments/:id')
   @Roles(Role.PATIENT)
-  async changeAppointment(@CurrentUser() actor: AuthUserDto, @Param('id') id: string,
-    @Body() body: { action?: string; date?: string; time?: string }) {
+  async changeAppointment(
+    @CurrentUser() actor: AuthUserDto,
+    @Param('id') id: string,
+    @Body() body: { action?: string; date?: string; time?: string; reason?: string },
+  ) {
     return { message: 'Appointment updated', data: await this.service.changeAppointment(actor, id, body) };
   }
 

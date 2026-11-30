@@ -1,13 +1,170 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { AuthUserDto, DoctorRoundNoteDto, DoctorWorkspaceDto, RequestDoctorLeaveDto, Role } from '@multispeciality-hms/contracts';
+import { AuthUserDto, DoctorLeaveItemDto, DoctorRoundNoteDto, DoctorWorkspaceDto, RequestDoctorLeaveDto, Role } from '@multispeciality-hms/contracts';
 import { resolveOperationalScope, assertBranchAccess } from '../common/utils/operational-scope';
 import * as bcrypt from 'bcryptjs';
+
+function inclusiveDays(start: Date, end: Date): number {
+  const diff = Math.round((end.getTime() - start.getTime()) / 86_400_000);
+  return Math.max(1, diff + 1);
+}
+
+function parseReviewFromReason(rawReason: string): {
+  cleanReason: string;
+  reviewedAction?: 'APPROVE' | 'REJECT' | 'RECOMMEND';
+  reviewRemarks?: string;
+} {
+  const match = rawReason.match(/\s*\[Admin Review \((APPROVE|REJECT|RECOMMEND)\):\s*([\s\S]*?)\]\s*$/);
+  if (!match) return { cleanReason: rawReason };
+  return {
+    cleanReason: rawReason.slice(0, match.index).trim() || rawReason,
+    reviewedAction: match[1] as 'APPROVE' | 'REJECT' | 'RECOMMEND',
+    reviewRemarks: match[2]?.trim() || undefined,
+  };
+}
 
 @Injectable()
 export class DoctorsService {
   constructor(private prisma: PrismaService) {}
+
+  private async getConsultationRoomMap(hospitalId: string, doctorIds: string[]): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    if (!doctorIds.length || !this.prisma.auditLog?.findMany) return result;
+    const logs = await this.prisma.auditLog.findMany({
+      where: {
+        hospitalId,
+        resource: 'DOCTOR',
+        action: 'UPDATE_CLINICAL_SETTINGS',
+        resourceId: { in: doctorIds },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { resourceId: true, details: true },
+    });
+    for (const log of logs) {
+      if (!log.resourceId || result.has(log.resourceId)) continue;
+      const details = log.details as Record<string, unknown> | null;
+      const room = typeof details?.consultationRoom === 'string' ? details.consultationRoom.trim() : '';
+      if (room) result.set(log.resourceId, room);
+    }
+    return result;
+  }
+
+  private async buildLeavesForDoctor(
+    hospitalId: string,
+    doctorId: string,
+    doctorFullName: string,
+    rawLeaves: { id: string; startDate: Date; endDate: Date; reason: string; isApproved: boolean; createdAt?: Date }[],
+  ): Promise<DoctorLeaveItemDto[]> {
+    const auditLogs = this.prisma.auditLog?.findMany
+      ? await this.prisma.auditLog.findMany({
+          where: {
+            hospitalId,
+            resource: 'DOCTOR_LEAVE',
+            action: { in: ['APPROVE', 'REJECT', 'RECOMMEND'] },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 150,
+          select: { resourceId: true, action: true, details: true, userEmail: true, createdAt: true },
+        })
+      : [];
+
+    const logByLeaveId = new Map<string, (typeof auditLogs)[number]>();
+    for (const log of auditLogs) {
+      if (log.resourceId && !logByLeaveId.has(log.resourceId)) {
+        logByLeaveId.set(log.resourceId, log);
+      }
+    }
+
+    const activeIds = new Set(rawLeaves.map((l) => l.id));
+    const items: DoctorLeaveItemDto[] = rawLeaves.map((leave) => {
+      const parsed = parseReviewFromReason(leave.reason || '');
+      const audit = logByLeaveId.get(leave.id);
+      const details = (audit?.details && typeof audit.details === 'object' && !Array.isArray(audit.details))
+        ? (audit.details as Record<string, unknown>)
+        : undefined;
+
+      let status: DoctorLeaveItemDto['status'] = leave.isApproved ? 'APPROVED' : 'PENDING';
+      if (!leave.isApproved && (parsed.reviewedAction === 'REJECT' || audit?.action === 'REJECT')) {
+        status = 'REJECTED';
+      }
+
+      const auditNote =
+        typeof details?.notes === 'string'
+          ? details.notes
+          : typeof details?.reason === 'string'
+          ? details.reason
+          : undefined;
+
+      const remarks =
+        parsed.reviewRemarks ||
+        auditNote ||
+        (parsed.reviewedAction === 'RECOMMEND' ? 'Recommended by Department Admin' : null);
+
+      return {
+        id: leave.id,
+        startDate: leave.startDate.toISOString(),
+        endDate: leave.endDate.toISOString(),
+        reason: parsed.cleanReason,
+        isApproved: leave.isApproved,
+        status,
+        remarks: remarks ?? null,
+        reviewedAt: audit?.createdAt ? audit.createdAt.toISOString() : null,
+        reviewedBy: audit?.userEmail ?? null,
+        durationDays: inclusiveDays(leave.startDate, leave.endDate),
+        createdAt: leave.createdAt ? leave.createdAt.toISOString() : null,
+      };
+    });
+
+    // Include historical rejected leaves that were removed from DoctorLeave on rejection
+    for (const log of auditLogs) {
+      if (log.action !== 'REJECT' || !log.resourceId || activeIds.has(log.resourceId)) continue;
+      const details = (log.details && typeof log.details === 'object' && !Array.isArray(log.details))
+        ? (log.details as Record<string, unknown>)
+        : undefined;
+      if (!details) continue;
+      const matchesDoctor =
+        details.doctorId === doctorId ||
+        (!details.doctorId && typeof details.doctorName === 'string' && details.doctorName.trim() === doctorFullName.trim());
+      if (!matchesDoctor) continue;
+
+      const startStr = typeof details.startDate === 'string' ? details.startDate : log.createdAt.toISOString();
+      const endStr = typeof details.endDate === 'string' ? details.endDate : startStr;
+      const start = new Date(startStr);
+      const end = new Date(endStr);
+      const remarks =
+        typeof details.notes === 'string'
+          ? details.notes
+          : typeof details.reason === 'string'
+          ? details.reason
+          : 'Leave request rejected';
+      const originalReason =
+        typeof details.leaveReason === 'string' && details.leaveReason.trim()
+          ? details.leaveReason.trim()
+          : 'Submitted leave request';
+
+      items.push({
+        id: log.resourceId,
+        startDate: Number.isFinite(start.getTime()) ? start.toISOString() : log.createdAt.toISOString(),
+        endDate: Number.isFinite(end.getTime()) ? end.toISOString() : log.createdAt.toISOString(),
+        reason: originalReason,
+        isApproved: false,
+        status: 'REJECTED',
+        remarks,
+        reviewedAt: log.createdAt.toISOString(),
+        reviewedBy: log.userEmail,
+        durationDays:
+          Number.isFinite(start.getTime()) && Number.isFinite(end.getTime()) ? inclusiveDays(start, end) : 1,
+        createdAt: log.createdAt.toISOString(),
+      });
+    }
+
+    return items.sort((a, b) => {
+      const timeA = Date.parse(a.createdAt || a.startDate);
+      const timeB = Date.parse(b.createdAt || b.startDate);
+      return timeB - timeA;
+    });
+  }
 
   async workspace(actor: AuthUserDto): Promise<DoctorWorkspaceDto> {
     const doctorWhere = this.selfScope(actor);
@@ -21,7 +178,7 @@ export class DoctorsService {
         branch: { select: { name: true } }, department: { select: { name: true } },
         employee: { select: { user: { select: { firstName: true, lastName: true, avatarUrl: true, phone: true, email: true } } } },
         qualifications: { select: { id: true, degree: true, institution: true, yearPassed: true }, orderBy: { yearPassed: 'desc' } },
-        leaves: { select: { id: true, startDate: true, endDate: true, reason: true, isApproved: true }, orderBy: { startDate: 'desc' }, take: 50 },
+        leaves: { select: { id: true, startDate: true, endDate: true, reason: true, isApproved: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 50 },
         schedules: { where: { isActive: true }, select: { id: true, dayOfWeek: true, startTime: true, endTime: true }, orderBy: { startTime: 'asc' } },
       },
     });
@@ -39,9 +196,9 @@ export class DoctorsService {
       permitted('CONSULTATIONS:VIEW', () => this.prisma.consultation.count({ where: { ...scope, status: 'COMPLETED' } })),
       permitted('APPOINTMENTS:VIEW', () => this.prisma.appointment.count({ where: { ...scope, appointmentDate: today, status: 'IN_PROGRESS' } })),
       permitted('APPOINTMENTS:VIEW', () => this.prisma.appointment.count({ where: upcoming })),
-      permitted('APPOINTMENTS:VIEW', () => this.prisma.appointment.count({ where: { ...scope, appointmentDate: today, status: 'CHECKED_IN' } })),
-      permitted('LAB_ORDERS:VIEW', () => this.prisma.labOrder.count({ where: { ...scope, reportReleasedAt: null, status: { notIn: ['CANCELLED', 'REJECTED'] } } })),
-      permitted('RADIOLOGY_ORDERS:VIEW', () => this.prisma.radiologyOrder.count({ where: { ...scope, reportReleasedAt: null, status: { not: 'CANCELLED' } } })),
+      permitted('APPOINTMENTS:VIEW', () => this.prisma.appointment.count({ where: { ...scope, appointmentDate: today, status: { in: ['CHECKED_IN', 'WAITING'] } } })),
+      permitted('LAB_ORDERS:VIEW', () => this.prisma.labOrder.count({ where: { ...scope, reportReleasedAt: null, status: { notIn: ['CANCELLED', 'REJECTED', 'COMPLETED', 'PUBLISHED'] } } })),
+      permitted('RADIOLOGY_ORDERS:VIEW', () => this.prisma.radiologyOrder.count({ where: { ...scope, reportReleasedAt: null, status: { notIn: ['CANCELLED', 'REPORT_RELEASED', 'COMPLETED'] } } })),
       permitted('ADMISSIONS:VIEW', () => this.prisma.admission.count({ where: { hospitalId, branchId, admittingDoctorId: doctorId, status: 'ADMITTED' } })),
       permitted('APPOINTMENTS:VIEW', () => this.prisma.appointment.count({ where: { ...upcoming, type: 'FOLLOW_UP' } })),
       permitted('PRESCRIPTIONS:VIEW', () => this.prisma.prescription.count({ where: scope })),
@@ -59,13 +216,40 @@ export class DoctorsService {
         select: { id: true, title: true, message: true, isRead: true, type: true },
       }),
     ))).flat();
+    const doctorFullName = `${doctor.employee.user.firstName} ${doctor.employee.user.lastName}`;
+    const [roomMap, leaves] = await Promise.all([
+      this.getConsultationRoomMap(hospitalId, [doctorId]),
+      this.buildLeavesForDoctor(hospitalId, doctorId, doctorFullName, doctor.leaves),
+    ]);
     const { branch, department, employee, ...profile } = doctor;
     return {
-      profile: { ...profile, ...employee.user, branch: branch.name, department: department.name,
-        leaves: profile.leaves.map((leave) => ({ ...leave, startDate: leave.startDate.toISOString(), endDate: leave.endDate.toISOString() })) },
+      profile: {
+        ...profile,
+        ...employee.user,
+        branch: branch.name,
+        department: department.name,
+        consultationRoom: roomMap.get(doctorId) ?? null,
+        leaves,
+      },
       counts: Object.fromEntries(labels.flatMap((label, index) => counts[index] === undefined ? [] : [[label, counts[index]]])),
       notifications,
     };
+  }
+
+  async getMyLeaves(actor: AuthUserDto): Promise<DoctorLeaveItemDto[]> {
+    const doctorWhere = this.selfScope(actor);
+    const doctor = await this.prisma.doctor.findFirst({
+      where: doctorWhere,
+      select: {
+        id: true,
+        hospitalId: true,
+        employee: { select: { user: { select: { firstName: true, lastName: true } } } },
+        leaves: { select: { id: true, startDate: true, endDate: true, reason: true, isApproved: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 100 },
+      },
+    });
+    if (!doctor) throw new NotFoundException('Doctor profile not found.');
+    const fullName = `${doctor.employee.user.firstName} ${doctor.employee.user.lastName}`;
+    return this.buildLeavesForDoctor(doctor.hospitalId, doctor.id, fullName, doctor.leaves);
   }
 
   private selfScope(actor: AuthUserDto) {
@@ -94,36 +278,114 @@ export class DoctorsService {
       email?: string;
       consultationFee?: number;
       bio?: string;
+      experienceYears?: number;
+      consultationRoom?: string;
     }
   ) {
     const doctorWhere = this.selfScope(actor);
     const doctor = await this.prisma.doctor.findFirst({
       where: doctorWhere,
-      select: { id: true },
+      select: { id: true, hospitalId: true, branchId: true },
     });
     if (!doctor) throw new NotFoundException('Doctor profile not found.');
 
-    if (body.phone || body.email) {
-      await this.prisma.user.update({
-        where: { id: actor.id },
-        data: {
-          ...(body.phone ? { phone: body.phone.trim() } : {}),
-          ...(body.email ? { email: body.email.trim() } : {}),
-        },
-      });
+    if (body.experienceYears !== undefined) {
+      if (typeof body.experienceYears !== 'number' || !Number.isFinite(body.experienceYears) || body.experienceYears < 0 || body.experienceYears > 70) {
+        throw new BadRequestException('Years of experience must be between 0 and 70.');
+      }
+    }
+    if (body.consultationFee !== undefined) {
+      if (typeof body.consultationFee !== 'number' || !Number.isFinite(body.consultationFee) || body.consultationFee < 0) {
+        throw new BadRequestException('Consultation fee must be a non-negative amount.');
+      }
     }
 
-    if (body.consultationFee !== undefined || body.bio !== undefined) {
-      await this.prisma.doctor.update({
-        where: { id: doctor.id },
-        data: {
-          ...(body.consultationFee !== undefined ? { consultationFee: body.consultationFee } : {}),
-          ...(body.bio !== undefined ? { bio: body.bio.trim() } : {}),
-        },
+    const normalizedEmail = body.email !== undefined ? body.email.trim().toLowerCase() : undefined;
+    if (normalizedEmail !== undefined && (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail))) {
+      throw new BadRequestException('Enter a valid email address.');
+    }
+
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        if (body.phone !== undefined || normalizedEmail !== undefined) {
+          await tx.user.update({
+            where: { id: actor.id },
+            data: {
+              ...(body.phone !== undefined ? { phone: body.phone.trim() } : {}),
+              ...(normalizedEmail !== undefined ? { email: normalizedEmail } : {}),
+            },
+          });
+        }
+
+        if (body.consultationFee !== undefined || body.bio !== undefined || body.experienceYears !== undefined) {
+          await tx.doctor.update({
+            where: { id: doctor.id },
+            data: {
+              ...(body.consultationFee !== undefined ? { consultationFee: body.consultationFee } : {}),
+              ...(body.bio !== undefined ? { bio: body.bio.trim() || null } : {}),
+              ...(body.experienceYears !== undefined ? { experienceYears: Math.round(body.experienceYears) } : {}),
+            },
+          });
+        }
+
+        if (body.consultationRoom !== undefined && tx.auditLog?.create) {
+          await tx.auditLog.create({
+            data: {
+              hospitalId: doctor.hospitalId,
+              branchId: doctor.branchId,
+              userId: actor.id,
+              userEmail: actor.email,
+              userRole: actor.role,
+              action: 'UPDATE_CLINICAL_SETTINGS',
+              resource: 'DOCTOR',
+              resourceId: doctor.id,
+              details: { consultationRoom: body.consultationRoom.trim().slice(0, 80) },
+            },
+          });
+        }
       });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('That email address is already used by another account.');
+      }
+      throw error;
     }
 
     return { success: true };
+  }
+
+  async updateSelfAvailability(actor: AuthUserDto, isAvailableToday: boolean) {
+    if (typeof isAvailableToday !== 'boolean') {
+      throw new BadRequestException('Availability flag must be a boolean.');
+    }
+    const doctorWhere = this.selfScope(actor);
+    const doctor = await this.prisma.doctor.findFirst({
+      where: doctorWhere,
+      select: { id: true, hospitalId: true, branchId: true },
+    });
+    if (!doctor) throw new NotFoundException('Doctor profile not found.');
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.doctor.update({
+        where: { id: doctor.id },
+        data: { isAvailableToday },
+        select: { id: true, isAvailableToday: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          hospitalId: doctor.hospitalId,
+          branchId: doctor.branchId,
+          userId: actor.id,
+          userEmail: actor.email,
+          userRole: actor.role,
+          action: 'UPDATE_SCHEDULE',
+          resource: 'DOCTOR',
+          resourceId: doctor.id,
+          details: { isAvailableToday },
+        },
+      });
+      return updated;
+    });
   }
 
   async requestLeave(actor: AuthUserDto, dto: RequestDoctorLeaveDto) {
@@ -145,11 +407,13 @@ export class DoctorsService {
       return await this.prisma.$transaction(async (tx) => {
         const doctor = await tx.doctor.findFirst({ where, select: { id: true, hospitalId: true, branchId: true } });
         if (!doctor) throw new NotFoundException('Doctor profile not found.');
-        const overlap = await tx.doctorLeave.findFirst({
+        const overlapping = await tx.doctorLeave.findMany({
           where: { doctorId: doctor.id, startDate: { lte: endDate }, endDate: { gte: startDate } },
-          select: { id: true },
+          select: { id: true, reason: true },
         });
-        if (overlap) throw new ConflictException('A leave request already overlaps these dates.');
+        if (overlapping.some((row) => !row.reason.includes('[Admin Review (REJECT):'))) {
+          throw new ConflictException('A leave request already overlaps these dates.');
+        }
         const leave = await tx.doctorLeave.create({ data: { doctorId: doctor.id, startDate, endDate, reason: dto.reason.trim() } });
         await tx.auditLog.create({ data: {
           hospitalId: doctor.hospitalId, branchId: doctor.branchId, userId: actor.id, userEmail: actor.email,
@@ -521,7 +785,7 @@ export class DoctorsService {
     });
     if (!patient) throw new NotFoundException('Patient not found in your assignments.');
     const view = <T,>(permission: string, read: () => Promise<T[]>) => actor.permissions.includes(permission) ? read() : Promise.resolve([]);
-    const [consultations, prescriptions, labs, radiology, vitals, admissions, followUps] = await Promise.all([
+    const [consultations, prescriptions, labs, pendingLabs, radiology, vitals, admissions, followUps] = await Promise.all([
       view('CONSULTATIONS:VIEW', () => this.prisma.consultation.findMany({
         where: { ...owned, status: 'COMPLETED' }, take: 25, orderBy: { createdAt: 'desc' },
         select: { id: true, createdAt: true, chiefComplaint: true, diagnosisNotes: true, treatmentPlan: true },
@@ -533,12 +797,59 @@ export class DoctorsService {
             medicine: { select: { brandName: true, strength: true } } } } },
       })),
       view('LAB_RESULTS:VIEW', () => this.prisma.labOrder.findMany({
-        where: { ...owned, reportReleasedAt: { not: null } }, take: 25, orderBy: { reportReleasedAt: 'desc' },
-        select: { id: true, orderNumber: true, reportReleasedAt: true,
-          results: { select: { measuredValue: true, unit: true, isAbnormal: true, parameter: { select: { parameterName: true } } } } },
+        where: { ...context, reportReleasedAt: { not: null } }, take: 25, orderBy: { reportReleasedAt: 'desc' },
+        select: {
+          id: true,
+          orderNumber: true,
+          status: true,
+          priority: true,
+          createdAt: true,
+          sampleCollectedAt: true,
+          reportReleasedAt: true,
+          clinicalNotes: true,
+          releasedBy: { select: { firstName: true, lastName: true } },
+          orderItems: {
+            select: {
+              labTest: { select: { id: true, testCode: true, name: true, category: true, sampleType: true } },
+            },
+          },
+          results: {
+            select: {
+              id: true,
+              measuredValue: true,
+              unit: true,
+              referenceRange: true,
+              isAbnormal: true,
+              isCritical: true,
+              remarks: true,
+              technicianNotes: true,
+              enteredAt: true,
+              parameter: { select: { id: true, parameterName: true, unit: true, normalRangeStr: true } },
+            },
+          },
+        },
+      })),
+      view('LAB_ORDERS:VIEW', () => this.prisma.labOrder.findMany({
+        where: { ...context, reportReleasedAt: null, status: { notIn: ['CANCELLED'] } },
+        take: 25,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          orderNumber: true,
+          status: true,
+          priority: true,
+          createdAt: true,
+          sampleCollectedAt: true,
+          clinicalNotes: true,
+          orderItems: {
+            select: {
+              labTest: { select: { id: true, testCode: true, name: true, category: true } },
+            },
+          },
+        },
       })),
       view('RADIOLOGY_REPORTS:VIEW', () => this.prisma.radiologyOrder.findMany({
-        where: { ...owned, reportReleasedAt: { not: null } }, take: 25, orderBy: { reportReleasedAt: 'desc' },
+        where: { ...context, reportReleasedAt: { not: null } }, take: 25, orderBy: { reportReleasedAt: 'desc' },
         select: { id: true, reportReleasedAt: true, findings: true, impression: true, test: { select: { name: true } } },
       })),
       view('VITALS:VIEW', () => this.prisma.vitalsRecord.findMany({
@@ -555,7 +866,19 @@ export class DoctorsService {
         select: { id: true, appointmentDate: true, appointmentTime: true, status: true, reasonForVisit: true },
       })),
     ]);
-    return { patient, consultations, prescriptions, labs, radiology, vitals, admissions, followUps };
+    let enrichedLabs = labs as any[];
+    if (labs.length > 0 && this.prisma.auditLog?.findMany) {
+      const amendLogs = await this.prisma.auditLog.findMany({
+        where: { hospitalId, resource: 'LAB_ORDER', action: 'AMEND', resourceId: { in: labs.map((l) => l.id) } },
+        select: { resourceId: true },
+      });
+      const amendedIds = new Set(amendLogs.map((l) => l.resourceId));
+      enrichedLabs = labs.map((lab) => ({
+        ...lab,
+        workflowStatus: amendedIds.has(lab.id) ? 'REPORT_AMENDED' : 'PUBLISHED',
+      }));
+    }
+    return { patient, consultations, prescriptions, labs: enrichedLabs, pendingLabs, radiology, vitals, admissions, followUps };
   }
 
   async getInpatients(actor: AuthUserDto, requestedBranch?: string) {

@@ -135,12 +135,15 @@ export class AppointmentsController {
   }
 
   @Patch(':id/reschedule')
+  @Scoped()
+  @RequirePermissions('APPOINTMENTS:UPDATE')
   @ApiOperation({ summary: 'Reschedule appointment date and time slot' })
   async reschedule(
     @Param('id') id: string,
-    @Body() dto: RescheduleAppointmentDto
+    @Body() dto: RescheduleAppointmentDto,
+    @CurrentUser() actor?: AuthUserDto,
   ) {
-    const data = await this.service.reschedule(id, dto.appointmentDate, dto.appointmentTime);
+    const data = await this.service.reschedule(id, dto.appointmentDate, dto.appointmentTime, actor);
     return {
       message: 'Appointment rescheduled successfully',
       data,
@@ -148,12 +151,15 @@ export class AppointmentsController {
   }
 
   @Patch(':id/cancel')
+  @Scoped()
+  @RequirePermissions('APPOINTMENTS:UPDATE')
   @ApiOperation({ summary: 'Cancel appointment' })
   async cancel(
     @Param('id') id: string,
-    @Body() dto: CancelAppointmentDto
+    @Body() dto: CancelAppointmentDto,
+    @CurrentUser() actor?: AuthUserDto,
   ) {
-    const data = await this.service.cancel(id, dto.reason);
+    const data = await this.service.cancel(id, dto.reason, actor);
     return {
       message: 'Appointment cancelled',
       data,
@@ -161,12 +167,15 @@ export class AppointmentsController {
   }
 
   @Patch(':id/status')
+  @Scoped()
+  @RequirePermissions('APPOINTMENTS:UPDATE')
   @ApiOperation({ summary: 'Update appointment queue status' })
   async updateStatus(
     @Param('id') id: string,
-    @Body('status') status: string
+    @Body('status') status: string,
+    @CurrentUser() actor?: AuthUserDto,
   ) {
-    const data = await this.service.updateStatus(id, status);
+    const data = await this.service.updateStatus(id, status, actor);
     return {
       message: `Appointment status updated to ${status}`,
       data,

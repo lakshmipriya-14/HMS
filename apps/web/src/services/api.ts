@@ -5,7 +5,7 @@ let unauthorized: (() => void) | undefined;
 export const setWebUnauthorizedHandler = (handler?: () => void) => { unauthorized = handler; };
 
 export const apiClient = createAalayamApiClient({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:4000/api/v1',
+  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:4002/api/v1',
   cookieSession: true,
   getAccessToken: () => accessToken,
   setTokens: access => { accessToken = access; },

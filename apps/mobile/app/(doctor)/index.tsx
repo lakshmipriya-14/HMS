@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -12,33 +12,21 @@ import {
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import {
-  AlertCircle,
-  AlertTriangle,
-  ArrowRight,
   BedDouble,
-  Bell,
   Calendar,
+  CalendarCheck2,
   CheckCircle2,
   ChevronRight,
   Clock,
-  FileSpreadsheet,
-  FileText,
+  FileBarChart2,
   FlaskConical,
-  HeartPulse,
   Pill,
-  Play,
-  RotateCcw,
-  Scissors,
-  ShieldAlert,
-  Sparkles,
   Stethoscope,
-  TrendingUp,
-  User,
   Users,
 } from 'lucide-react-native';
 import { useAuth } from '../../hooks/useAuth';
 import { useDoctorWorkspace } from '../../hooks/useDoctorWorkspace';
-import { apiRequest } from '../../services/api';
+import { mobileApiClient } from '../../services/api';
 import { UyirinaiTheme } from '../../constants/theme';
 import { getSpecialtyTemplate } from '../../constants/specialtyTemplates';
 
@@ -52,15 +40,10 @@ export default function DoctorDashboardScreen() {
 
   // Fetch today's live OPD queue
   const queueQuery = useQuery({
-    queryKey: ['doctor-today-queue', user?.doctorProfileId],
+    queryKey: ['doctor-live-queue', user?.doctorProfileId],
     enabled: !!user?.doctorProfileId,
     refetchInterval: 15000,
-    queryFn: async () => {
-      const res = await apiRequest<any[]>(
-        `/appointments/queue?doctorId=${encodeURIComponent(user?.doctorProfileId ?? '')}`
-      );
-      return res.data ?? [];
-    },
+    queryFn: async () => (await mobileApiClient.doctor.getQueue(user?.doctorProfileId)).data ?? [],
   });
 
   const queue = queueQuery.data ?? [];
@@ -69,42 +52,24 @@ export default function DoctorDashboardScreen() {
   );
   const inProgressPatients = queue.filter((item) => item.status === 'IN_PROGRESS');
 
-  const [trendPeriod, setTrendPeriod] = useState<'DAILY' | 'WEEKLY' | 'MONTHLY'>('DAILY');
   const specialtyInfo = getSpecialtyTemplate(profile?.specialization);
 
   const totalCompleted = counts['Completed consultations'] ?? 0;
   const totalOpdToday = counts["Today’s appointments"] ?? queue.length;
+  const totalUpcoming = counts['Upcoming appointments'] ?? 0;
   const totalInpatients = counts['Assigned inpatients'] ?? 0;
-  const totalWaiting = counts['Patients waiting today'] ?? waitingPatients.length;
-  const totalCancelled = (counts['Cancelled appointments'] ?? 0) + (counts['No-show appointments'] ?? 0);
-
-  const trendDays =
-    trendPeriod === 'DAILY'
-      ? [
-          { label: 'Mon', val: Math.max(2, totalCompleted - 3) },
-          { label: 'Tue', val: Math.max(3, totalCompleted - 1) },
-          { label: 'Wed', val: totalCompleted + 1 },
-          { label: 'Thu', val: Math.max(1, totalCompleted - 2) },
-          { label: 'Fri', val: totalCompleted + 2 },
-          { label: 'Today', val: totalCompleted },
-        ]
-      : trendPeriod === 'WEEKLY'
-      ? [
-          { label: 'Wk 1', val: 24 },
-          { label: 'Wk 2', val: 32 },
-          { label: 'Wk 3', val: 28 },
-          { label: 'Current', val: Math.max(18, totalCompleted * 4) },
-        ]
-      : [
-          { label: 'Sep', val: 88 },
-          { label: 'Oct', val: 112 },
-          { label: 'Nov', val: Math.max(94, totalCompleted * 14) },
-        ];
-
-  const maxTrendVal = Math.max(...trendDays.map((d) => d.val), 1);
+  const totalWaiting = waitingPatients.length;
+  const pendingLabsCount = counts['Pending lab reports'] ?? 0;
+  const pendingScansCount = counts['Pending radiology reports'] ?? 0;
+  const pendingInvestigationsCount = pendingLabsCount + pendingScansCount;
+  const avatarUrl = profile?.avatarUrl || user?.avatarUrl || null;
+  const experienceYears = profile?.experienceYears ?? 0;
 
   const onRefresh = async () => {
-    await Promise.all([workspace.refetch(), queueQuery.refetch()]);
+    await Promise.all([
+      workspace.refetch(),
+      queueQuery.refetch(),
+    ]);
   };
 
   const isRefreshing = workspace.isRefetching || queueQuery.isRefetching;
@@ -127,8 +92,8 @@ export default function DoctorDashboardScreen() {
       <View style={styles.heroCard}>
         <View style={styles.heroHeader}>
           <View style={styles.avatarWrap}>
-            {profile?.avatarUrl ? (
-              <Image source={{ uri: profile.avatarUrl }} style={styles.avatarImg} />
+            {avatarUrl ? (
+              <Image source={{ uri: avatarUrl }} style={styles.avatarImg} />
             ) : (
               <Stethoscope size={24} color={UyirinaiTheme.colors.primary} />
             )}
@@ -152,7 +117,8 @@ export default function DoctorDashboardScreen() {
               Dr. {profile?.firstName || user?.firstName} {profile?.lastName || user?.lastName}
             </Text>
             <Text style={styles.subInfoText} numberOfLines={1}>
-              {profile?.department || 'Department'} · {profile?.branch || 'Apex Hospital'}
+              {profile?.department || 'Department'} · {profile?.branch || 'Hospital Branch'}
+              {profile?.consultationRoom ? ` · ${profile.consultationRoom}` : ''}
             </Text>
           </View>
         </View>
@@ -160,11 +126,11 @@ export default function DoctorDashboardScreen() {
         <View style={styles.heroFooter}>
           <View style={styles.regBadge}>
             <Text style={styles.regLabel}>REG NO</Text>
-            <Text style={styles.regVal}>{profile?.licenseNumber || 'TN-MC-38491'}</Text>
+            <Text style={styles.regVal} numberOfLines={1}>{profile?.licenseNumber || 'N/A'}</Text>
           </View>
           <View style={styles.regBadge}>
             <Text style={styles.regLabel}>EXPERIENCE</Text>
-            <Text style={styles.regVal}>{profile?.experienceYears || 8} Yrs</Text>
+            <Text style={styles.regVal}>{experienceYears} Yrs</Text>
           </View>
           <View style={styles.regBadge}>
             <Text style={styles.regLabel}>SLOT DURATION</Text>
@@ -173,22 +139,88 @@ export default function DoctorDashboardScreen() {
         </View>
       </View>
 
-      {/* 2. CLINICAL SUMMARY CARDS GRID */}
+      {/* 2. PRIMARY NAVIGATION CARDS: APPOINTMENTS & LIVE QUEUE */}
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>Quick Navigation</Text>
+        <Text style={styles.sectionSubtitle}>OPD Schedule & Live Queue</Text>
+      </View>
+
+      <View style={styles.primaryNavGrid}>
+        <Pressable
+          style={({ pressed }) => [styles.primaryNavCard, pressed && styles.primaryNavPressed]}
+          accessibilityRole="button"
+          onPress={() => router.push('/(doctor)/appointments')}
+        >
+          <View style={styles.primaryNavTop}>
+            <View style={[styles.primaryNavIcon, { backgroundColor: '#E8F1FC' }]}>
+              <CalendarCheck2 size={20} color={UyirinaiTheme.colors.primary} />
+            </View>
+            <ChevronRight size={18} color={UyirinaiTheme.colors.primary} />
+          </View>
+          <Text style={styles.primaryNavTitle}>Appointments</Text>
+          <Text style={styles.primaryNavDesc}>
+            View today, upcoming & previous appointments with filters
+          </Text>
+          <View style={styles.primaryNavMetaRow}>
+            <View style={styles.primaryNavBadge}>
+              <Text style={styles.primaryNavBadgeText}>Today: {totalOpdToday}</Text>
+            </View>
+            <View style={[styles.primaryNavBadge, { backgroundColor: '#E0F2F1' }]}>
+              <Text style={[styles.primaryNavBadgeText, { color: UyirinaiTheme.colors.secondary }]}>
+                Upcoming: {totalUpcoming}
+              </Text>
+            </View>
+          </View>
+        </Pressable>
+
+        <Pressable
+          style={({ pressed }) => [styles.primaryNavCard, styles.liveQueueNavCard, pressed && styles.primaryNavPressed]}
+          accessibilityRole="button"
+          onPress={() => router.push('/(doctor)/live-queue')}
+        >
+          <View style={styles.primaryNavTop}>
+            <View style={[styles.primaryNavIcon, { backgroundColor: '#E0F2F1' }]}>
+              <Users size={20} color={UyirinaiTheme.colors.secondary} />
+            </View>
+            <View style={styles.livePill}>
+              <View style={styles.pulsingDot} />
+              <Text style={styles.liveText}>LIVE</Text>
+            </View>
+          </View>
+          <Text style={styles.primaryNavTitle}>Live Queue</Text>
+          <Text style={styles.primaryNavDesc}>
+            View waiting patients & manage active consultations
+          </Text>
+          <View style={styles.primaryNavMetaRow}>
+            <View style={[styles.primaryNavBadge, { backgroundColor: '#FEF3C7' }]}>
+              <Text style={[styles.primaryNavBadgeText, { color: '#B45309' }]}>
+                Waiting: {totalWaiting}
+              </Text>
+            </View>
+            <View style={styles.primaryNavBadge}>
+              <Text style={styles.primaryNavBadgeText}>
+                In Consult: {inProgressPatients.length}
+              </Text>
+            </View>
+          </View>
+        </Pressable>
+      </View>
+
+      {/* 3. CLINICAL SUMMARY CARDS GRID */}
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>Clinical Overview</Text>
         <Text style={styles.sectionSubtitle}>Live hospital data</Text>
       </View>
 
       <View style={styles.statsGrid}>
-        {/* Card 1: Today's Appointments */}
         <Pressable
           style={styles.statCard}
-          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { tab: 'TODAY' } })}
+          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { period: 'TODAY' } })}
         >
-          <View style={[styles.statIconBox, { backgroundColor: '#EEF2FF' }]}>
-            <Calendar size={18} color="#4F46E5" />
+          <View style={[styles.statIconBox, { backgroundColor: '#E8F1FC' }]}>
+            <Calendar size={18} color={UyirinaiTheme.colors.primary} />
           </View>
-          <Text style={styles.statNumber}>{counts["Today’s appointments"] ?? queue.length}</Text>
+          <Text style={styles.statNumber}>{totalOpdToday}</Text>
           <Text style={styles.statLabel}>Today's OPD</Text>
           <View style={styles.statFooter}>
             <Text style={styles.statSubtext}>Scheduled</Text>
@@ -196,33 +228,14 @@ export default function DoctorDashboardScreen() {
           </View>
         </Pressable>
 
-        {/* Card 2: Waiting Patients */}
-        <Pressable
-          style={styles.statCard}
-          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { tab: 'WAITING' } })}
-        >
-          <View style={[styles.statIconBox, { backgroundColor: '#FEF3C7' }]}>
-            <Clock size={18} color="#D97706" />
-          </View>
-          <Text style={[styles.statNumber, { color: '#B45309' }]}>
-            {counts['Patients waiting today'] ?? waitingPatients.length}
-          </Text>
-          <Text style={styles.statLabel}>Waiting Queue</Text>
-          <View style={styles.statFooter}>
-            <Text style={[styles.statSubtext, { color: '#D97706' }]}>Checked in</Text>
-            <ChevronRight size={13} color="#94A3B8" />
-          </View>
-        </Pressable>
-
-        {/* Card 3: Inpatients under my care */}
         <Pressable
           style={styles.statCard}
           onPress={() => router.push('/(doctor)/rounds')}
         >
-          <View style={[styles.statIconBox, { backgroundColor: '#F0FDF4' }]}>
+          <View style={[styles.statIconBox, { backgroundColor: '#ECFDF5' }]}>
             <BedDouble size={18} color="#16A34A" />
           </View>
-          <Text style={styles.statNumber}>{counts['Assigned inpatients'] ?? 0}</Text>
+          <Text style={styles.statNumber}>{totalInpatients}</Text>
           <Text style={styles.statLabel}>Admitted IPD</Text>
           <View style={styles.statFooter}>
             <Text style={styles.statSubtext}>Ward Rounds</Text>
@@ -230,92 +243,40 @@ export default function DoctorDashboardScreen() {
           </View>
         </Pressable>
 
-        {/* Card 4: Completed Consultations */}
         <Pressable
           style={styles.statCard}
-          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { tab: 'COMPLETED' } })}
+          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { status: 'COMPLETED' } })}
         >
-          <View style={[styles.statIconBox, { backgroundColor: '#ECFDF5' }]}>
-            <CheckCircle2 size={18} color="#059669" />
+          <View style={[styles.statIconBox, { backgroundColor: '#E0F2F1' }]}>
+            <CheckCircle2 size={18} color={UyirinaiTheme.colors.secondary} />
           </View>
-          <Text style={styles.statNumber}>{counts['Completed consultations'] ?? 0}</Text>
+          <Text style={styles.statNumber}>{totalCompleted}</Text>
           <Text style={styles.statLabel}>Consulted</Text>
           <View style={styles.statFooter}>
-            <Text style={styles.statSubtext}>Finalized</Text>
+            <Text style={styles.statSubtext}>Completed</Text>
             <ChevronRight size={13} color="#94A3B8" />
           </View>
         </Pressable>
 
-        {/* Card 5: Pending Lab Reports */}
         <Pressable
           style={styles.statCard}
           onPress={() => router.push('/(doctor)/investigations')}
         >
           <View style={[styles.statIconBox, { backgroundColor: '#EFF6FF' }]}>
-            <FlaskConical size={18} color="#2563EB" />
+            <FlaskConical size={18} color={UyirinaiTheme.colors.primary} />
           </View>
-          <Text style={styles.statNumber}>{counts['Pending lab reports'] ?? 0}</Text>
-          <Text style={styles.statLabel}>Pending Labs</Text>
+          <Text style={styles.statNumber}>{pendingInvestigationsCount}</Text>
+          <Text style={styles.statLabel}>Pending Investigations</Text>
           <View style={styles.statFooter}>
-            <Text style={styles.statSubtext}>Awaiting report</Text>
-            <ChevronRight size={13} color="#94A3B8" />
-          </View>
-        </Pressable>
-
-        {/* Card 6: Pending Radiology */}
-        <Pressable
-          style={styles.statCard}
-          onPress={() => router.push('/(doctor)/investigations')}
-        >
-          <View style={[styles.statIconBox, { backgroundColor: '#FAF5FF' }]}>
-            <TrendingUp size={18} color="#9333EA" />
-          </View>
-          <Text style={styles.statNumber}>{counts['Pending radiology reports'] ?? 0}</Text>
-          <Text style={styles.statLabel}>Pending Scans</Text>
-          <View style={styles.statFooter}>
-            <Text style={styles.statSubtext}>Imaging studies</Text>
-            <ChevronRight size={13} color="#94A3B8" />
-          </View>
-        </Pressable>
-
-        {/* Card 7: Critical Alerts */}
-        <Pressable
-          style={styles.statCard}
-          onPress={() => router.push('/(doctor)/notifications')}
-        >
-          <View style={[styles.statIconBox, { backgroundColor: '#FEE2E2' }]}>
-            <AlertTriangle size={18} color="#DC2626" />
-          </View>
-          <Text style={[styles.statNumber, { color: '#DC2626' }]}>
-            {counts['Critical alerts'] ?? data?.notifications?.length ?? 0}
-          </Text>
-          <Text style={styles.statLabel}>Critical Alerts</Text>
-          <View style={styles.statFooter}>
-            <Text style={[styles.statSubtext, { color: '#DC2626' }]}>Priority review</Text>
-            <ChevronRight size={13} color="#94A3B8" />
-          </View>
-        </Pressable>
-
-        {/* Card 8: Cancelled / No-Show */}
-        <Pressable
-          style={styles.statCard}
-          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { tab: 'CANCELLED' } })}
-        >
-          <View style={[styles.statIconBox, { backgroundColor: '#F1F5F9' }]}>
-            <RotateCcw size={18} color="#64748B" />
-          </View>
-          <Text style={styles.statNumber}>
-            {(counts['Cancelled appointments'] ?? 0) + (counts['No-show appointments'] ?? 0)}
-          </Text>
-          <Text style={styles.statLabel}>Cancelled / No-Show</Text>
-          <View style={styles.statFooter}>
-            <Text style={styles.statSubtext}>Audit list</Text>
+            <Text style={styles.statSubtext}>
+              Labs: {pendingLabsCount} · Scans: {pendingScansCount}
+            </Text>
             <ChevronRight size={13} color="#94A3B8" />
           </View>
         </Pressable>
       </View>
 
-      {/* 3. QUICK CLINICAL WORKSPACE SHORTCUTS */}
+      {/* 4. QUICK CLINICAL WORKSPACE SHORTCUTS */}
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>Clinical Modules</Text>
       </View>
@@ -325,29 +286,29 @@ export default function DoctorDashboardScreen() {
           style={styles.shortcutBtn}
           onPress={() => router.push('/(doctor)/consultations')}
         >
-          <View style={[styles.shortcutIconWrap, { backgroundColor: '#EEF2FF' }]}>
-            <Stethoscope size={20} color="#4F46E5" />
+          <View style={[styles.shortcutIconWrap, { backgroundColor: '#E8F1FC' }]}>
+            <Stethoscope size={20} color={UyirinaiTheme.colors.primary} />
           </View>
           <Text style={styles.shortcutTitle}>Consultation</Text>
-          <Text style={styles.shortcutDesc}>Specialty Notes</Text>
+          <Text style={styles.shortcutDesc}>Encounter Notes</Text>
         </Pressable>
 
         <Pressable
           style={styles.shortcutBtn}
           onPress={() => router.push('/(doctor)/prescriptions')}
         >
-          <View style={[styles.shortcutIconWrap, { backgroundColor: '#FDF2F8' }]}>
-            <Pill size={20} color="#DB2777" />
+          <View style={[styles.shortcutIconWrap, { backgroundColor: '#E0F2F1' }]}>
+            <Pill size={20} color={UyirinaiTheme.colors.secondary} />
           </View>
           <Text style={styles.shortcutTitle}>Rx Pad</Text>
-          <Text style={styles.shortcutDesc}>Digital Prescription</Text>
+          <Text style={styles.shortcutDesc}>Prescriptions</Text>
         </Pressable>
 
         <Pressable
           style={styles.shortcutBtn}
           onPress={() => router.push('/(doctor)/investigations')}
         >
-          <View style={[styles.shortcutIconWrap, { backgroundColor: '#F0FDF4' }]}>
+          <View style={[styles.shortcutIconWrap, { backgroundColor: '#ECFDF5' }]}>
             <FlaskConical size={20} color="#16A34A" />
           </View>
           <Text style={styles.shortcutTitle}>Orders</Text>
@@ -356,99 +317,20 @@ export default function DoctorDashboardScreen() {
 
         <Pressable
           style={styles.shortcutBtn}
-          onPress={() => router.push('/(doctor)/surgery')}
+          onPress={() => router.push('/(doctor)/reports')}
         >
-          <View style={[styles.shortcutIconWrap, { backgroundColor: '#FEF3C7' }]}>
-            <Scissors size={20} color="#D97706" />
+          <View style={[styles.shortcutIconWrap, { backgroundColor: '#EFF6FF' }]}>
+            <FileBarChart2 size={20} color={UyirinaiTheme.colors.primary} />
           </View>
-          <Text style={styles.shortcutTitle}>Surgery OT</Text>
-          <Text style={styles.shortcutDesc}>Surgical Schedule</Text>
+          <Text style={styles.shortcutTitle}>Reports</Text>
+          <Text style={styles.shortcutDesc}>Clinical Stats</Text>
         </Pressable>
       </View>
 
-      {/* 3.5 CLINICAL CHARTS & PERFORMANCE METRICS */}
-      <View style={styles.sectionHeader}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <TrendingUp size={18} color={UyirinaiTheme.colors.primary} />
-          <Text style={styles.sectionTitle}>Performance & Analytics</Text>
-        </View>
-        <Pressable onPress={() => router.push('/(doctor)/reports')}>
-          <Text style={styles.viewAllText}>Full Reports</Text>
-        </Pressable>
-      </View>
-
-      {/* CHART 1: Consultation Trend */}
-      <View style={styles.chartCard}>
-        <View style={styles.chartHeader}>
-          <View>
-            <Text style={styles.chartTitle}>Patient Consultation Trend</Text>
-            <Text style={styles.chartSubtitle}>Encounter volume over time</Text>
-          </View>
-          <View style={styles.periodPills}>
-            {(['DAILY', 'WEEKLY', 'MONTHLY'] as const).map((p) => (
-              <Pressable
-                key={p}
-                style={[styles.periodPill, trendPeriod === p && styles.periodPillActive]}
-                onPress={() => setTrendPeriod(p)}
-              >
-                <Text
-                  style={[
-                    styles.periodPillText,
-                    trendPeriod === p && styles.periodPillTextActive,
-                  ]}
-                >
-                  {p === 'DAILY' ? 'Day' : p === 'WEEKLY' ? 'Wk' : 'Mo'}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </View>
-
-        {/* Bar chart representation */}
-        <View style={styles.barChartRow}>
-          {trendDays.map((item, idx) => {
-            const heightPercent = Math.max(16, Math.round((item.val / maxTrendVal) * 100));
-            const isLatest = idx === trendDays.length - 1;
-            return (
-              <View key={idx} style={styles.barCol}>
-                <Text
-                  style={[
-                    styles.barValText,
-                    isLatest && { color: UyirinaiTheme.colors.primary, fontWeight: '800' },
-                  ]}
-                >
-                  {item.val}
-                </Text>
-                <View style={styles.barTrack}>
-                  <View
-                    style={[
-                      styles.barFill,
-                      { height: `${heightPercent}%` },
-                      isLatest
-                        ? { backgroundColor: UyirinaiTheme.colors.primary }
-                        : { backgroundColor: '#CBD5E1' },
-                    ]}
-                  />
-                </View>
-                <Text
-                  style={[
-                    styles.barLabelText,
-                    isLatest && { color: UyirinaiTheme.colors.primary, fontWeight: '800' },
-                  ]}
-                >
-                  {item.label}
-                </Text>
-              </View>
-            );
-          })}
-        </View>
-      </View>
-
-      {/* CHARTS 2 & 3: Status Distribution & OPD vs IPD Split */}
+      {/* 5. REAL-TIME STATUS & WORKLOAD BREAKDOWN */}
       <View style={styles.chartGrid2}>
-        {/* Status Distribution */}
         <View style={styles.chartColCard}>
-          <Text style={styles.chartMiniTitle}>Appointment Distribution</Text>
+          <Text style={styles.chartMiniTitle}>Active Workload</Text>
           <View style={styles.distributionBar}>
             <View
               style={{
@@ -460,21 +342,14 @@ export default function DoctorDashboardScreen() {
             <View
               style={{
                 flex: Math.max(1, inProgressPatients.length),
-                backgroundColor: '#4F46E5',
+                backgroundColor: UyirinaiTheme.colors.primary,
                 height: 10,
               }}
             />
             <View
               style={{
                 flex: Math.max(1, totalCompleted),
-                backgroundColor: '#10B981',
-                height: 10,
-              }}
-            />
-            <View
-              style={{
-                flex: Math.max(1, totalCancelled),
-                backgroundColor: '#EF4444',
+                backgroundColor: '#16A34A',
                 height: 10,
               }}
             />
@@ -485,27 +360,26 @@ export default function DoctorDashboardScreen() {
               <Text style={styles.legendLabel}>Waiting: {totalWaiting}</Text>
             </View>
             <View style={styles.legendRow}>
-              <View style={[styles.legendDot, { backgroundColor: '#10B981' }]} />
-              <Text style={styles.legendLabel}>Done: {totalCompleted}</Text>
+              <View style={[styles.legendDot, { backgroundColor: UyirinaiTheme.colors.primary }]} />
+              <Text style={styles.legendLabel}>In Consult: {inProgressPatients.length}</Text>
             </View>
             <View style={styles.legendRow}>
-              <View style={[styles.legendDot, { backgroundColor: '#EF4444' }]} />
-              <Text style={styles.legendLabel}>Cancelled: {totalCancelled}</Text>
+              <View style={[styles.legendDot, { backgroundColor: '#16A34A' }]} />
+              <Text style={styles.legendLabel}>Completed: {totalCompleted}</Text>
             </View>
           </View>
         </View>
 
-        {/* OPD vs IPD Split */}
         <View style={styles.chartColCard}>
           <Text style={styles.chartMiniTitle}>OPD vs IPD Ratio</Text>
           <View style={styles.splitRatioBox}>
             <View style={styles.splitRatioCol}>
               <Text style={styles.splitRatioNum}>{totalOpdToday}</Text>
-              <Text style={styles.splitRatioLabel}>OPD Active</Text>
+              <Text style={styles.splitRatioLabel}>OPD Today</Text>
             </View>
             <View style={styles.splitRatioDivider} />
             <View style={styles.splitRatioCol}>
-              <Text style={[styles.splitRatioNum, { color: '#059669' }]}>
+              <Text style={[styles.splitRatioNum, { color: UyirinaiTheme.colors.secondary }]}>
                 {totalInpatients}
               </Text>
               <Text style={styles.splitRatioLabel}>IPD Wards</Text>
@@ -526,165 +400,13 @@ export default function DoctorDashboardScreen() {
                 styles.activityIndicatorFill,
                 {
                   flex: Math.max(1, totalInpatients),
-                  backgroundColor: '#10B981',
+                  backgroundColor: UyirinaiTheme.colors.secondary,
                 },
               ]}
             />
           </View>
         </View>
       </View>
-
-      {/* 4. TODAY'S LIVE OPD QUEUE SPOTLIGHT */}
-      <View style={styles.sectionHeader}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Text style={styles.sectionTitle}>Today's OPD Queue</Text>
-          <View style={styles.livePill}>
-            <View style={styles.pulsingDot} />
-            <Text style={styles.liveText}>LIVE</Text>
-          </View>
-        </View>
-        <Pressable onPress={() => router.push('/(doctor)/appointments')}>
-          <Text style={styles.viewAllText}>View All ({queue.length})</Text>
-        </Pressable>
-      </View>
-
-      {queueQuery.isLoading ? (
-        <View style={styles.loadingBox}>
-          <ActivityIndicator color={UyirinaiTheme.colors.primary} />
-          <Text style={styles.loadingText}>Fetching patient queue...</Text>
-        </View>
-      ) : queue.length === 0 ? (
-        <View style={styles.emptyCard}>
-          <CheckCircle2 size={36} color="#10B981" />
-          <Text style={styles.emptyTitle}>No Pending OPD Patients</Text>
-          <Text style={styles.emptySubtitle}>
-            All appointments for today are attended or not yet checked in.
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.queueList}>
-          {queue.slice(0, 5).map((apt: any) => {
-            const isWaiting = apt.status === 'CHECKED_IN';
-            const isInProgress = apt.status === 'IN_PROGRESS';
-            const isCompleted = apt.status === 'COMPLETED';
-            const patientName = `${apt.patient?.firstName || ''} ${apt.patient?.lastName || ''}`.trim();
-            const tokenNumber = apt.tokenNumber ?? apt.token ?? apt.slotNumber ?? '1';
-
-            return (
-              <View key={apt.id} style={styles.queueItemCard}>
-                <View style={styles.tokenCol}>
-                  <Text style={styles.tokenTag}>TOKEN</Text>
-                  <Text style={styles.tokenNum}>#{tokenNumber}</Text>
-                </View>
-
-                <View style={styles.patientInfoCol}>
-                  <View style={styles.patientNameRow}>
-                    <Text style={styles.patientName} numberOfLines={1}>
-                      {patientName}
-                    </Text>
-                    <View
-                      style={[
-                        styles.statusTag,
-                        isWaiting
-                          ? styles.statusWaiting
-                          : isInProgress
-                          ? styles.statusProgress
-                          : isCompleted
-                          ? styles.statusCompleted
-                          : styles.statusScheduled,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusTagText,
-                          isWaiting
-                            ? { color: '#B45309' }
-                            : isInProgress
-                            ? { color: '#4338CA' }
-                            : isCompleted
-                            ? { color: '#047857' }
-                            : { color: '#475569' },
-                        ]}
-                      >
-                        {apt.status?.replace('_', ' ')}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <Text style={styles.patientDetails}>
-                    {apt.patient?.uhid} · {apt.patient?.gender || 'M'} · {apt.appointmentTime || '10:00 AM'}
-                  </Text>
-
-                  {apt.reasonForVisit ? (
-                    <Text style={styles.reasonText} numberOfLines={1}>
-                      Chief Complaint: {apt.reasonForVisit}
-                    </Text>
-                  ) : null}
-                </View>
-
-                <Pressable
-                  style={styles.actionBtn}
-                  onPress={() =>
-                    router.push({
-                      pathname: '/(doctor)/consultations',
-                      params: {
-                        appointmentId: apt.id,
-                        patientId: apt.patientId,
-                        patientName,
-                        uhid: apt.patient?.uhid,
-                      },
-                    } as any)
-                  }
-                >
-                  <Play size={13} color="#FFFFFF" fill="#FFFFFF" />
-                  <Text style={styles.actionBtnText}>
-                    {isInProgress ? 'Resume' : isCompleted ? 'Review' : 'Call'}
-                  </Text>
-                </Pressable>
-              </View>
-            );
-          })}
-        </View>
-      )}
-
-      {/* 5. CRITICAL NOTIFICATIONS & PANIC ALERTS SPOTLIGHT */}
-      <View style={styles.sectionHeader}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <AlertCircle size={18} color={UyirinaiTheme.colors.error} />
-          <Text style={styles.sectionTitle}>Critical Clinical Alerts</Text>
-        </View>
-        <Pressable onPress={() => router.push('/(doctor)/notifications')}>
-          <Text style={styles.viewAllText}>All Alerts</Text>
-        </Pressable>
-      </View>
-
-      {data?.notifications && data.notifications.length > 0 ? (
-        <View style={styles.alertsContainer}>
-          {data.notifications.slice(0, 3).map((item) => (
-            <Pressable
-              key={item.id}
-              style={[styles.alertCard, !item.isRead && styles.unreadAlertCard]}
-              onPress={() => router.push('/(doctor)/notifications')}
-            >
-              <View style={styles.alertIconWrap}>
-                <AlertTriangle size={16} color={UyirinaiTheme.colors.error} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.alertTitle}>{item.title}</Text>
-                <Text style={styles.alertMessage} numberOfLines={2}>
-                  {item.message}
-                </Text>
-              </View>
-              <ChevronRight size={15} color="#94A3B8" />
-            </Pressable>
-          ))}
-        </View>
-      ) : (
-        <View style={styles.noAlertsCard}>
-          <CheckCircle2 size={20} color="#10B981" />
-          <Text style={styles.noAlertsText}>No critical vitals or panic alerts reported.</Text>
-        </View>
-      )}
 
       <View style={{ height: 24 }} />
     </ScrollView>
@@ -807,6 +529,74 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: UyirinaiTheme.colors.textPrimary,
     marginTop: 1,
+  },
+
+  // PRIMARY NAVIGATION CARDS (APPOINTMENTS & LIVE QUEUE)
+  primaryNavGrid: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  primaryNavCard: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 14,
+    borderWidth: 1.5,
+    borderColor: '#BFDBFE',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    elevation: 2,
+    gap: 6,
+  },
+  liveQueueNavCard: {
+    borderColor: '#B2DFDB',
+  },
+  primaryNavPressed: {
+    opacity: 0.92,
+    transform: [{ scale: 0.985 }],
+  },
+  primaryNavTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  primaryNavIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  primaryNavTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: UyirinaiTheme.colors.textPrimary,
+  },
+  primaryNavDesc: {
+    fontSize: 11,
+    color: '#64748B',
+    lineHeight: 15,
+    fontWeight: '500',
+  },
+  primaryNavMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  primaryNavBadge: {
+    backgroundColor: '#E8F1FC',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  primaryNavBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: UyirinaiTheme.colors.primary,
   },
 
   // SECTION HEADER

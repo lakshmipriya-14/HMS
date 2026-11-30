@@ -292,6 +292,10 @@ export class AppointmentsService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        if (typeof (tx as any).$queryRaw === 'function') {
+          const lockKey = `apt:${dto.doctorId}:${dto.appointmentDate}`;
+          await (tx as any).$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text AS locked`;
+        }
         const booked = await tx.appointment.findMany({
           where: { doctorId: dto.doctorId, appointmentDate },
           select: { patientId: true, appointmentTime: true, tokenNumber: true, status: true },
@@ -414,6 +418,106 @@ export class AppointmentsService {
     }
   }
 
+  private async enrichAppointments<T extends { id: string; doctorId?: string; hospitalId?: string; status?: string; reasonForVisit?: string; doctor?: any }>(
+    rows: T[],
+    fallbackHospitalId?: string,
+  ): Promise<T[]> {
+    if (!rows.length) return rows;
+    const hospitalId = rows[0]?.hospitalId || fallbackHospitalId;
+    const doctorIds = Array.from(new Set(rows.map((r) => r.doctorId).filter((v): v is string => !!v)));
+    const appointmentIds = rows.map((r) => r.id);
+
+    const [roomLogs, historyLogs] = hospitalId && this.prisma.auditLog?.findMany
+      ? await Promise.all([
+          doctorIds.length
+            ? this.prisma.auditLog.findMany({
+                where: {
+                  hospitalId,
+                  resource: 'DOCTOR',
+                  action: 'UPDATE_CLINICAL_SETTINGS',
+                  resourceId: { in: doctorIds },
+                },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                select: { resourceId: true, details: true },
+              })
+            : Promise.resolve([]),
+          this.prisma.auditLog.findMany({
+            where: {
+              hospitalId,
+              resource: 'APPOINTMENT',
+              action: { in: ['CANCEL', 'RESCHEDULE'] },
+              resourceId: { in: appointmentIds },
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { resourceId: true, action: true, details: true, userEmail: true, userRole: true, createdAt: true },
+          }),
+        ])
+      : [[], []];
+
+    const roomByDoctor = new Map<string, string>();
+    for (const log of roomLogs) {
+      if (!log.resourceId || roomByDoctor.has(log.resourceId)) continue;
+      const details = log.details as Record<string, unknown> | null;
+      const room = typeof details?.consultationRoom === 'string' ? details.consultationRoom.trim() : '';
+      if (room) roomByDoctor.set(log.resourceId, room);
+    }
+
+    const cancelByAppt = new Map<string, any>();
+    const rescheduleByAppt = new Map<string, any>();
+    for (const log of historyLogs) {
+      if (!log.resourceId) continue;
+      const details = (log.details && typeof log.details === 'object' && !Array.isArray(log.details))
+        ? (log.details as Record<string, unknown>)
+        : {};
+      if (log.action === 'CANCEL' && !cancelByAppt.has(log.resourceId)) {
+        cancelByAppt.set(log.resourceId, {
+          reason: typeof details.reason === 'string' ? details.reason : null,
+          cancelledBy: typeof details.cancelledBy === 'string' ? details.cancelledBy : log.userEmail,
+          cancelledByRole: typeof details.cancelledByRole === 'string' ? details.cancelledByRole : log.userRole,
+          cancelledAt: log.createdAt.toISOString(),
+        });
+      }
+      if (log.action === 'RESCHEDULE' && !rescheduleByAppt.has(log.resourceId)) {
+        rescheduleByAppt.set(log.resourceId, {
+          previousDate: typeof details.previousDate === 'string' ? details.previousDate : null,
+          previousTime: typeof details.previousTime === 'string' ? details.previousTime : null,
+          newDate: typeof details.newDate === 'string' ? details.newDate : null,
+          newTime: typeof details.newTime === 'string' ? details.newTime : null,
+          rescheduledBy: typeof details.rescheduledBy === 'string' ? details.rescheduledBy : log.userEmail,
+          rescheduledByRole: typeof details.rescheduledByRole === 'string' ? details.rescheduledByRole : log.userRole,
+          rescheduledAt: log.createdAt.toISOString(),
+          reason: typeof details.reason === 'string' ? details.reason : null,
+        });
+      }
+    }
+
+    return rows.map((row) => {
+      const room = row.doctorId ? roomByDoctor.get(row.doctorId) ?? null : null;
+      const rawReason = row.reasonForVisit || '';
+      const cancelMatch = rawReason.match(/\s*\[Cancelled:\s*([\s\S]*?)\]\s*$/);
+      const cleanReason = cancelMatch ? rawReason.slice(0, cancelMatch.index).trim() : rawReason;
+      let cancellationInfo = cancelByAppt.get(row.id) ?? null;
+      if (!cancellationInfo && row.status === 'CANCELLED') {
+        cancellationInfo = {
+          reason: cancelMatch?.[1]?.trim() || null,
+          cancelledBy: null,
+          cancelledByRole: null,
+          cancelledAt: null,
+        };
+      }
+      const reschedulingInfo = rescheduleByAppt.get(row.id) ?? null;
+
+      return {
+        ...row,
+        consultationRoom: room,
+        cleanReasonForVisit: cleanReason,
+        cancellationInfo,
+        reschedulingInfo,
+        ...(row.doctor ? { doctor: { ...row.doctor, consultationRoom: room } } : {}),
+      };
+    });
+  }
+
   async startConsultation(id: string, actor: AuthUserDto) {
     if (actor.role !== Role.DOCTOR) throw new ForbiddenException('Only the assigned doctor can start a consultation.');
     const where = { ...appointmentReadScope(actor), id };
@@ -421,8 +525,11 @@ export class AppointmentsService {
       const appointment = await tx.appointment.findFirst({ where });
       if (!appointment) throw new NotFoundException('Appointment not found.');
       if (appointment.status === 'IN_PROGRESS') return { id, status: appointment.status };
-      const updated = await tx.appointment.updateMany({ where: { ...where, status: 'CHECKED_IN' }, data: { status: 'IN_PROGRESS' } });
-      if (!updated.count) throw new ConflictException('Check in the patient before starting a consultation.');
+      const updated = await tx.appointment.updateMany({
+        where: { ...where, status: { in: ['CHECKED_IN', 'WAITING', 'CONFIRMED', 'SCHEDULED'] } },
+        data: { status: 'IN_PROGRESS', checkInAt: appointment.checkInAt ?? new Date() },
+      });
+      if (!updated.count) throw new ConflictException('This appointment cannot start consultation in its current status.');
       await tx.auditLog.create({ data: {
         hospitalId: appointment.hospitalId, branchId: appointment.branchId, userId: actor.id,
         userEmail: actor.email, userRole: actor.role, action: 'UPDATE', resource: 'APPOINTMENT', resourceId: id,
@@ -441,7 +548,7 @@ export class AppointmentsService {
       AND: [appointmentReadScope(actor, requestedBranchId), ...(doctorId ? [{ doctorId }] : [])],
     };
 
-    return this.prisma.appointment.findMany({
+    const rows = await this.prisma.appointment.findMany({
       where,
       orderBy: { tokenNumber: 'asc' },
       include: {
@@ -464,6 +571,7 @@ export class AppointmentsService {
             lastName: true,
             gender: true,
             dateOfBirth: true,
+            bloodGroup: true,
             phone: true,
             email: true,
             allergies: true,
@@ -471,7 +579,7 @@ export class AppointmentsService {
         },
         doctor: {
           include: {
-            employee: { include: { user: { select: { firstName: true, lastName: true } } } },
+            employee: { include: { user: { select: { firstName: true, lastName: true, avatarUrl: true } } } },
             department: { select: { id: true, name: true, code: true } },
           },
         },
@@ -480,6 +588,7 @@ export class AppointmentsService {
         },
       },
     });
+    return this.enrichAppointments(rows, actor.hospitalId);
   }
 
   async checkIn(id: string, actor: AuthUserDto) {
@@ -491,40 +600,97 @@ export class AppointmentsService {
       if (!appointment) throw new NotFoundException('Appointment not found');
       if (appointment.status === 'CHECKED_IN') return appointment;
       const updated = await tx.appointment.updateMany({
-        where: { id, ...scope, status: 'SCHEDULED', appointmentDate: new Date(today + 'T00:00:00Z') },
+        where: { id, ...scope, status: { in: ['SCHEDULED', 'CONFIRMED'] }, appointmentDate: new Date(today + 'T00:00:00Z') },
         data: { status: 'CHECKED_IN', checkInAt: new Date() },
       });
-      if (!updated.count) throw new ConflictException('Only today’s scheduled appointments can be checked in.');
-      return tx.appointment.findUniqueOrThrow({ where: { id } });
+      if (!updated.count) throw new ConflictException('Only today’s scheduled or confirmed appointments can be checked in.');
+      const checked = await tx.appointment.findUniqueOrThrow({
+        where: { id },
+        include: {
+          patient: { select: { firstName: true, lastName: true, uhid: true } },
+          doctor: { select: { employee: { select: { userId: true } } } },
+        },
+      });
+      if (tx.notification?.create && checked.doctor?.employee?.userId) {
+        await tx.notification.create({
+          data: {
+            hospitalId: checked.hospitalId,
+            branchId: checked.branchId,
+            userId: checked.doctor.employee.userId,
+            type: 'APPOINTMENT',
+            title: 'Patient Checked In',
+            message: `${checked.patient.firstName} ${checked.patient.lastName} (${checked.patient.uhid}) checked in for ${checked.appointmentTime} IST · Token #${checked.tokenNumber}.`,
+          },
+        });
+      }
+      return checked;
     });
   }
 
-  async reschedule(id: string, newDate: string, newTime: string) {
-    const appointment = await this.prisma.appointment.findUnique({ where: { id } });
+  async reschedule(id: string, newDate: string, newTime: string, actor?: AuthUserDto) {
+    const scope = actor ? appointmentReadScope(actor) : {};
+    const appointment = await this.prisma.appointment.findFirst({ where: { id, ...scope } });
     if (!appointment) throw new NotFoundException('Appointment not found');
 
-    const appointmentDate = new Date(newDate);
+    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(newDate) ? newDate : new Date(newDate).toISOString().slice(0, 10);
+    const appointmentDate = new Date(`${dateStr}T00:00:00Z`);
+    if (!Number.isFinite(appointmentDate.getTime()) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(newTime)) {
+      throw new BadRequestException('Choose a valid appointment date (YYYY-MM-DD) and time (HH:mm).');
+    }
 
-    // Conflict check
-    const conflict = await this.prisma.appointment.findFirst({
-      where: {
-        doctorId: appointment.doctorId,
-        appointmentDate,
-        appointmentTime: newTime,
-        id: { not: id },
-        status: { not: 'CANCELLED' },
-      },
+    // Conflict, schedule & approved leave checks
+    const [doctor, conflict, leave] = await Promise.all([
+      this.prisma.doctor.findUnique({ where: { id: appointment.doctorId }, select: { consultationDurationMin: true } }),
+      this.prisma.appointment.findMany({
+        where: {
+          doctorId: appointment.doctorId,
+          appointmentDate,
+          id: { not: id },
+          status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+        },
+        select: { appointmentTime: true, tokenNumber: true },
+      }),
+      this.prisma.doctorLeave.findFirst({
+        where: {
+          doctorId: appointment.doctorId,
+          isApproved: true,
+          startDate: { lte: appointmentDate },
+          endDate: { gte: appointmentDate },
+        },
+        select: { id: true },
+      }),
+    ]);
+    const dayOfWeek = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' }).format(appointmentDate).toUpperCase();
+    const schedules = await this.prisma.doctorSchedule.findMany({
+      where: { doctorId: appointment.doctorId, dayOfWeek, isActive: true },
     });
-    if (conflict) {
+    const startMin = this.toMinutes(newTime);
+    const duration = doctor?.consultationDurationMin || 15;
+    const window = schedules.find(
+      (slot) => this.toMinutes(slot.startTime) <= startMin && startMin + duration <= this.toMinutes(slot.endTime),
+    );
+    if (leave || !window) {
+      throw new ConflictException('The doctor is unavailable at that date/time.');
+    }
+    if (conflict.some((b) => Math.abs(this.toMinutes(b.appointmentTime) - startMin) < duration)) {
       throw new BadRequestException('The requested slot is already booked for this doctor. Please choose a different time.');
     }
 
-    return this.prisma.appointment.update({
+    const previousDate = appointment.appointmentDate.toISOString().slice(0, 10);
+    const previousTime = appointment.appointmentTime;
+    const tokenNumber =
+      previousDate !== dateStr
+        ? conflict.reduce((max, row) => Math.max(max, row.tokenNumber), 0) + 1
+        : appointment.tokenNumber;
+
+    const updated = await this.prisma.appointment.update({
       where: { id },
       data: {
         appointmentDate,
         appointmentTime: newTime,
         status: 'SCHEDULED',
+        checkInAt: null,
+        tokenNumber,
       },
       include: {
         patient: { select: { id: true, uhid: true, firstName: true, lastName: true } },
@@ -535,36 +701,179 @@ export class AppointmentsService {
         },
       },
     });
+
+    if (this.prisma.auditLog?.create) {
+      await this.prisma.auditLog.create({
+        data: {
+          hospitalId: appointment.hospitalId,
+          branchId: appointment.branchId,
+          userId: actor?.id ?? 'system',
+          userEmail: actor?.email ?? 'system@uyirinai.internal',
+          userRole: actor?.role ?? 'SYSTEM',
+          action: 'RESCHEDULE',
+          resource: 'APPOINTMENT',
+          resourceId: id,
+          details: {
+            appointmentNumber: appointment.appointmentNumber,
+            previousDate,
+            previousTime,
+            newDate: appointmentDate.toISOString().slice(0, 10),
+            newTime,
+            rescheduledBy: actor?.email ?? null,
+            rescheduledByRole: actor?.role ?? null,
+          },
+        },
+      });
+    }
+
+    return updated;
   }
 
-  async cancel(id: string, reason?: string) {
-    const appointment = await this.prisma.appointment.findUnique({ where: { id } });
+  async cancel(id: string, reason?: string, actor?: AuthUserDto) {
+    const scope = actor ? appointmentReadScope(actor) : {};
+    const appointment = await this.prisma.appointment.findFirst({ where: { id, ...scope } });
     if (!appointment) throw new NotFoundException('Appointment not found');
 
-    return this.prisma.appointment.update({
+    const cleanReason = reason?.trim() || 'Cancelled';
+    const updated = await this.prisma.appointment.update({
       where: { id },
       data: {
         status: 'CANCELLED',
-        reasonForVisit: reason ? `${appointment.reasonForVisit || ''} [Cancelled: ${reason}]` : appointment.reasonForVisit,
+        reasonForVisit: reason ? `${appointment.reasonForVisit || ''} [Cancelled: ${cleanReason}]`.trim() : appointment.reasonForVisit,
       },
     });
+
+    if (this.prisma.auditLog?.create) {
+      await this.prisma.auditLog.create({
+        data: {
+          hospitalId: appointment.hospitalId,
+          branchId: appointment.branchId,
+          userId: actor?.id ?? 'system',
+          userEmail: actor?.email ?? 'system@uyirinai.internal',
+          userRole: actor?.role ?? 'SYSTEM',
+          action: 'CANCEL',
+          resource: 'APPOINTMENT',
+          resourceId: id,
+          details: {
+            appointmentNumber: appointment.appointmentNumber,
+            reason: cleanReason,
+            cancelledBy: actor?.email ?? null,
+            cancelledByRole: actor?.role ?? null,
+          },
+        },
+      });
+    }
+
+    return updated;
   }
 
-  async updateStatus(id: string, status: string) {
-    const appointment = await this.prisma.appointment.findUnique({ where: { id } });
+  async updateStatus(id: string, status: string, actor?: AuthUserDto) {
+    const allowed = new Set([
+      'SCHEDULED',
+      'CONFIRMED',
+      'CHECKED_IN',
+      'WAITING',
+      'IN_PROGRESS',
+      'COMPLETED',
+      'CANCELLED',
+      'NO_SHOW',
+    ]);
+    if (!allowed.has(status)) {
+      throw new BadRequestException('Invalid appointment status.');
+    }
+    const scope = actor ? appointmentReadScope(actor) : {};
+    const appointment = await this.prisma.appointment.findFirst({
+      where: { id, ...scope },
+      include: {
+        patient: { select: { userId: true, firstName: true, lastName: true } },
+        doctor: { select: { employee: { select: { userId: true } } } },
+      },
+    });
     if (!appointment) throw new NotFoundException('Appointment not found');
 
     const data: any = { status };
-    if (status === 'CHECKED_IN' && !appointment.checkInAt) {
+    if ((status === 'CHECKED_IN' || status === 'WAITING') && !appointment.checkInAt) {
       data.checkInAt = new Date();
     } else if (status === 'COMPLETED' && !appointment.completedAt) {
       data.completedAt = new Date();
     }
 
-    return this.prisma.appointment.update({
+    const updated = await this.prisma.appointment.update({
       where: { id },
       data,
     });
+
+    if (this.prisma.auditLog?.create && actor) {
+      await this.prisma.auditLog.create({
+        data: {
+          hospitalId: appointment.hospitalId,
+          branchId: appointment.branchId,
+          userId: actor.id,
+          userEmail: actor.email,
+          userRole: actor.role,
+          action: status === 'CANCELLED' ? 'CANCEL' : 'UPDATE',
+          resource: 'APPOINTMENT',
+          resourceId: id,
+          details:
+            status === 'CANCELLED'
+              ? {
+                  appointmentNumber: appointment.appointmentNumber,
+                  reason: 'Cancelled by hospital staff',
+                  previousStatus: appointment.status,
+                  cancelledBy: actor.email,
+                  cancelledByRole: actor.role,
+                }
+              : {
+                  appointmentNumber: appointment.appointmentNumber,
+                  status,
+                  previousStatus: appointment.status,
+                },
+        },
+      });
+    }
+
+    if (this.prisma.notification?.create && appointment.status !== status) {
+      const patientUserId = (appointment as any).patient?.userId;
+      const doctorUserId = (appointment as any).doctor?.employee?.userId;
+      const patientName = `${(appointment as any).patient?.firstName || ''} ${(appointment as any).patient?.lastName || ''}`.trim() || 'Patient';
+      const dateStr = appointment.appointmentDate.toISOString().slice(0, 10);
+
+      if (patientUserId && ['CONFIRMED', 'CHECKED_IN', 'WAITING', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'].includes(status)) {
+        const statusTitleMap: Record<string, string> = {
+          CONFIRMED: 'Appointment Confirmed',
+          CHECKED_IN: 'Checked In',
+          WAITING: 'Ready in Waiting Queue',
+          IN_PROGRESS: 'Consultation Started',
+          COMPLETED: 'Consultation Completed',
+          CANCELLED: 'Appointment Cancelled',
+        };
+        await this.prisma.notification.create({
+          data: {
+            hospitalId: appointment.hospitalId,
+            branchId: appointment.branchId,
+            userId: patientUserId,
+            title: statusTitleMap[status] || 'Appointment Updated',
+            message: `Appointment ${appointment.appointmentNumber} (${dateStr} at ${appointment.appointmentTime}) is now ${status.replace(/_/g, ' ').toLowerCase()}.`,
+            type: 'APPOINTMENT',
+          },
+        }).catch(() => {});
+      }
+
+      if (doctorUserId && ['CONFIRMED', 'CHECKED_IN', 'WAITING', 'CANCELLED'].includes(status)) {
+        await this.prisma.notification.create({
+          data: {
+            hospitalId: appointment.hospitalId,
+            branchId: appointment.branchId,
+            userId: doctorUserId,
+            title: status === 'CANCELLED' ? 'Patient Appointment Cancelled' : 'Patient Status Updated',
+            message: `${patientName} (${appointment.appointmentNumber}, ${dateStr} at ${appointment.appointmentTime}) status is now ${status.replace(/_/g, ' ').toLowerCase()}.`,
+            type: 'APPOINTMENT',
+          },
+        }).catch(() => {});
+      }
+    }
+
+    return updated;
   }
 
   async findByPatient(patientId: string) {
@@ -598,13 +907,17 @@ export class AppointmentsService {
     const andClauses: Prisma.AppointmentWhereInput[] = [scope];
 
     if (params?.date) {
-      const d = new Date(params.date);
-      d.setHours(0, 0, 0, 0);
-      const nextDay = new Date(d);
-      nextDay.setDate(nextDay.getDate() + 1);
-      andClauses.push({
-        appointmentDate: { gte: d, lt: nextDay },
-      });
+      if (/^\d{4}-\d{2}-\d{2}$/.test(params.date)) {
+        andClauses.push({ appointmentDate: new Date(`${params.date}T00:00:00Z`) });
+      } else {
+        const d = new Date(params.date);
+        d.setUTCHours(0, 0, 0, 0);
+        const nextDay = new Date(d);
+        nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+        andClauses.push({
+          appointmentDate: { gte: d, lt: nextDay },
+        });
+      }
     }
 
     if (params?.departmentId) {
@@ -616,26 +929,46 @@ export class AppointmentsService {
     }
 
     if (params?.status) {
-      andClauses.push({ status: params.status });
+      const statuses = params.status.split(',').map((s) => s.trim()).filter(Boolean);
+      if (statuses.length > 1) {
+        andClauses.push({ status: { in: statuses } });
+      } else if (statuses.length === 1) {
+        andClauses.push({ status: statuses[0] });
+      }
     }
 
     if (params?.search) {
+      const q = params.search.trim();
       andClauses.push({
         OR: [
-          { appointmentNumber: { contains: params.search, mode: 'insensitive' } },
-          { patient: { firstName: { contains: params.search, mode: 'insensitive' } } },
-          { patient: { lastName: { contains: params.search, mode: 'insensitive' } } },
-          { patient: { uhid: { contains: params.search, mode: 'insensitive' } } },
-          { patient: { phone: { contains: params.search, mode: 'insensitive' } } },
+          { appointmentNumber: { contains: q, mode: 'insensitive' } },
+          { patient: { firstName: { contains: q, mode: 'insensitive' } } },
+          { patient: { lastName: { contains: q, mode: 'insensitive' } } },
+          { patient: { uhid: { contains: q, mode: 'insensitive' } } },
+          { patient: { id: { contains: q, mode: 'insensitive' } } },
+          { patient: { phone: { contains: q, mode: 'insensitive' } } },
         ],
       });
     }
 
-    return this.prisma.appointment.findMany({
+    const rows = await this.prisma.appointment.findMany({
       where: { AND: andClauses },
       orderBy: [{ appointmentDate: 'desc' }, { tokenNumber: 'asc' }],
       include: {
-        patient: { select: { id: true, uhid: true, firstName: true, lastName: true, phone: true, email: true, gender: true, dateOfBirth: true } },
+        patient: {
+          select: {
+            id: true,
+            uhid: true,
+            firstName: true,
+            lastName: true,
+            phone: true,
+            email: true,
+            gender: true,
+            dateOfBirth: true,
+            bloodGroup: true,
+            allergies: true,
+          },
+        },
         branch: {
           select: {
             id: true,
@@ -648,13 +981,15 @@ export class AppointmentsService {
         },
         doctor: {
           include: {
-            employee: { include: { user: { select: { firstName: true, lastName: true } } } },
+            employee: { include: { user: { select: { firstName: true, lastName: true, avatarUrl: true } } } },
             department: { select: { id: true, name: true, code: true } },
           },
         },
         department: { select: { id: true, name: true, code: true } },
+        consultation: { select: { id: true, status: true } },
       },
-      take: 100,
+      take: 250,
     });
+    return this.enrichAppointments(rows, actor.hospitalId);
   }
 }

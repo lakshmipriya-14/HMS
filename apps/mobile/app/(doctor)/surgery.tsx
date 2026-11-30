@@ -43,56 +43,7 @@ interface SurgeryCase {
   anaesthetist: string;
 }
 
-const INITIAL_SURGERY_CASES: SurgeryCase[] = [
-  {
-    id: 'surg-01',
-    uhid: 'KZN-2026-0001',
-    patientName: 'Ramasamy Kuppusamy',
-    age: 58,
-    gender: 'Male',
-    procedureName: 'Coronary Angioplasty (PTCA with DES Stent)',
-    otRoom: 'OT-1 (Cath Lab & Cardio)',
-    scheduledDate: '2026-11-24',
-    scheduledTime: '10:00 AM',
-    anaesthesiaType: 'Monitored Anaesthesia Care (MAC) + Local',
-    priority: 'URGENT',
-    status: 'SCHEDULED',
-    surgeon: 'Dr. K. Senthil Nathan',
-    anaesthetist: 'Dr. R. Anand (Anaesthesiology)',
-  },
-  {
-    id: 'surg-02',
-    uhid: 'KZN-2026-0019',
-    patientName: 'Muthukumar Thyagarajan',
-    age: 49,
-    gender: 'Male',
-    procedureName: 'Diagnostic Coronary Angiogram (CAG)',
-    otRoom: 'OT-1 (Cath Lab & Cardio)',
-    scheduledDate: '2026-11-24',
-    scheduledTime: '12:30 PM',
-    anaesthesiaType: 'Local Anaesthesia',
-    priority: 'ELECTIVE',
-    status: 'SCHEDULED',
-    surgeon: 'Dr. K. Senthil Nathan',
-    anaesthetist: 'Dr. R. Anand (Anaesthesiology)',
-  },
-  {
-    id: 'surg-03',
-    uhid: 'KZN-2026-0022',
-    patientName: 'Kuppan G.',
-    age: 63,
-    gender: 'Male',
-    procedureName: 'Emergency Pericardiocentesis',
-    otRoom: 'OT-3 (Emergency Theatre)',
-    scheduledDate: '2026-11-23',
-    scheduledTime: '04:00 PM',
-    anaesthesiaType: 'Local with Sedation',
-    priority: 'EMERGENCY',
-    status: 'SIGN_IN_DONE',
-    surgeon: 'Dr. K. Senthil Nathan',
-    anaesthetist: 'Dr. S. Vani (Critical Care)',
-  },
-];
+const INITIAL_SURGERY_CASES: SurgeryCase[] = [];
 
 export default function DoctorSurgeryScreen() {
   const { user } = useAuth();

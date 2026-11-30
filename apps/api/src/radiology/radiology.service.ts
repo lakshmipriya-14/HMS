@@ -23,7 +23,10 @@ export class RadiologyService {
   }
 
   async createOrder(dto: CreateRadiologyOrderDto, actor: AuthUserDto) {
-    const doctor = await resolveClinicalOrderScope(this.prisma, actor, dto.doctorId, dto.patientId);
+    const effectiveDoctorId = dto.doctorId || actor.doctorProfileId;
+    const doctor = await resolveClinicalOrderScope(this.prisma, actor, effectiveDoctorId, dto.patientId);
+    const rawPriority = String(dto.priority || 'ROUTINE').toUpperCase();
+    const normalizedPriority = rawPriority === 'STAT' ? 'STAT_EMERGENCY' : rawPriority;
 
     const orderNumber = await this.generateOrderNumber();
 
@@ -32,9 +35,9 @@ export class RadiologyService {
         data: {
           orderNumber,
           patientId: dto.patientId,
-          doctorId: dto.doctorId,
+          doctorId: doctor.id,
           testId: dto.testId,
-          priority: dto.priority || 'ROUTINE',
+          priority: normalizedPriority,
           clinicalIndication: dto.clinicalIndication,
           status: 'ORDERED',
           hospitalId: doctor.hospitalId,
@@ -50,13 +53,22 @@ export class RadiologyService {
     });
   }
 
-  async getWorklist(actor: AuthUserDto) {
+  async getWorklist(actor: AuthUserDto, patientId?: string) {
     const { hospitalId, branchId, departmentId } = resolveOperationalScope(actor);
     const isDoctor = actor.role === Role.DOCTOR;
     if (isDoctor && !actor.doctorProfileId) throw new ForbiddenException('Missing doctor assignment.');
     const rows = await this.prisma.radiologyOrder.findMany({
-      where: { hospitalId, branchId, doctorId: isDoctor ? actor.doctorProfileId : undefined,
-        doctor: departmentId ? { departmentId } : undefined },
+      where: {
+        hospitalId,
+        branchId,
+        ...(patientId ? { patientId } : {}),
+        ...(isDoctor
+          ? patientId
+            ? { OR: [{ doctorId: actor.doctorProfileId }, { reportReleasedAt: { not: null } }] }
+            : { doctorId: actor.doctorProfileId }
+          : {}),
+        doctor: departmentId && !patientId ? { departmentId } : undefined,
+      },
       orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
       include: {
         patient: { select: { id: true, uhid: true, firstName: true, lastName: true, gender: true, dateOfBirth: true } },

@@ -37,12 +37,14 @@ export class LaboratoryController {
 
   @Get('worklist')
   @RequirePermissions('LAB_ORDERS:VIEW')
-  @ApiOperation({ summary: 'Get pending orders and sample processing worklist' })
+  @ApiOperation({ summary: 'Get laboratory orders and reports worklist' })
   async getWorklist(
     @CurrentUser() actor?: AuthUserDto,
-    @Query('branchId') branchId?: string
+    @Query('branchId') branchId?: string,
+    @Query('patientId') patientId?: string,
+    @Query('status') status?: string,
   ) {
-    const data = await this.service.getWorklist(actor, branchId);
+    const data = await this.service.getWorklist(actor, branchId, { patientId, status });
     return {
       message: 'Laboratory worklist retrieved',
       data,
@@ -64,9 +66,25 @@ export class LaboratoryController {
     };
   }
 
+  @Post('orders/:id/status')
+  @RequirePermissions('LAB_ORDERS:VIEW')
+  @ApiOperation({ summary: 'Transition laboratory order workflow status' })
+  async updateStatus(
+    @Param('id') id: string,
+    @Body('status') status: string,
+    @Body('reason') reason?: string,
+    @CurrentUser() actor?: AuthUserDto
+  ) {
+    const data = await this.service.updateStatus(id, status, reason, actor);
+    return {
+      message: 'Laboratory order status updated',
+      data,
+    };
+  }
+
   @Post('orders/:id/results')
   @RequirePermissions('LAB_RESULTS:CREATE')
-  @ApiOperation({ summary: 'Enter test parameter values and flag critical values' })
+  @ApiOperation({ summary: 'Enter test parameter values and submit for verification' })
   async enterResults(
     @Param('id') id: string,
     @Body() dto: EnterLabResultsDto,
@@ -80,9 +98,25 @@ export class LaboratoryController {
     };
   }
 
+  @Post('orders/:id/validate')
+  @RequirePermissions('LAB_RESULTS:RELEASE')
+  @ApiOperation({ summary: 'Verify or reject entered laboratory results prior to publication' })
+  async verifyReport(
+    @Param('id') id: string,
+    @Body('approved') approved: boolean,
+    @Body('remarks') remarks?: string,
+    @CurrentUser() actor?: AuthUserDto
+  ) {
+    const data = await this.service.verifyReport(id, approved !== false, remarks, actor);
+    return {
+      message: approved === false ? 'Report verification rejected for correction' : 'Laboratory results verified',
+      data,
+    };
+  }
+
   @Post('orders/:id/release')
   @RequirePermissions('LAB_RESULTS:RELEASE')
-  @ApiOperation({ summary: 'Release validated laboratory report for doctors and patients' })
+  @ApiOperation({ summary: 'Approve and publish verified laboratory report to doctors and patients' })
   async releaseReport(
     @Param('id') id: string,
     @CurrentUser('id') userId: string,
@@ -90,7 +124,22 @@ export class LaboratoryController {
   ) {
     const data = await this.service.releaseReport(id, userId, actor);
     return {
-      message: 'Laboratory diagnostic report verified and released',
+      message: 'Laboratory diagnostic report verified and published',
+      data,
+    };
+  }
+
+  @Post('orders/:id/amend')
+  @RequirePermissions('LAB_RESULTS:RELEASE')
+  @ApiOperation({ summary: 'Amend a previously published laboratory report with audit trail' })
+  async amendReport(
+    @Param('id') id: string,
+    @Body() body: { reason: string; results?: EnterLabResultsDto['results']; technicianNotes?: string },
+    @CurrentUser() actor?: AuthUserDto
+  ) {
+    const data = await this.service.amendReport(id, body, actor);
+    return {
+      message: 'Laboratory report amended and republished',
       data,
     };
   }
