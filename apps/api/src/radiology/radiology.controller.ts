@@ -3,7 +3,12 @@ import { RadiologyService } from './radiology.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RequirePermissions, Scoped } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
-import { AuthUserDto, CreateRadiologyOrderDto, UploadRadiologyReportDto } from '@multispeciality-hms/contracts';
+import {
+  AuthUserDto,
+  CreateRadiologyOrderDto,
+  RadiologySafetyScreeningDto,
+  UploadRadiologyReportDto,
+} from '@multispeciality-hms/contracts';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 
 @ApiTags('Radiology & Imaging')
@@ -42,6 +47,21 @@ export class RadiologyController {
     const data = await this.service.getWorklist(actor, patientId);
     return {
       message: 'Radiology worklist retrieved',
+      data,
+    };
+  }
+
+  @Post('orders/:id/safety-screening')
+  @RequirePermissions('RADIOLOGY_ORDERS:UPDATE')
+  @ApiOperation({ summary: 'Submit pre-scan patient safety screening clearance' })
+  async submitSafetyScreening(
+    @Param('id') id: string,
+    @Body() dto: RadiologySafetyScreeningDto,
+    @CurrentUser() actor: AuthUserDto
+  ) {
+    const data = await this.service.submitSafetyScreening(id, dto, actor);
+    return {
+      message: 'Pre-scan safety screening recorded',
       data,
     };
   }

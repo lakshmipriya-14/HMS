@@ -3,7 +3,12 @@ import { PharmacyService } from './pharmacy.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RequirePermissions, Scoped } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
-import { DispensePrescriptionDto, AdjustStockDto, AuthUserDto } from '@multispeciality-hms/contracts';
+import {
+  AdjustStockDto,
+  AuthUserDto,
+  CreateMedicineReturnDto,
+  DispensePrescriptionDto,
+} from '@multispeciality-hms/contracts';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 
 @ApiTags('Pharmacy & Inventory')
@@ -247,6 +252,34 @@ export class PharmacyController {
     const data = await this.service.getInventoryMovements(actor, branchId);
     return {
       message: 'Inventory movements retrieved',
+      data,
+    };
+  }
+
+  @Get('returns')
+  @RequirePermissions('PHARMACY_INVENTORY:VIEW')
+  @ApiOperation({ summary: 'List pharmacy medicine return and wastage memos' })
+  async getReturns(
+    @CurrentUser() actor: AuthUserDto,
+    @Query('branchId') branchId?: string
+  ) {
+    const data = await this.service.getReturns(actor, branchId);
+    return {
+      message: 'Pharmacy return and wastage memos retrieved',
+      data,
+    };
+  }
+
+  @Post('returns')
+  @RequirePermissions('PHARMACY_INVENTORY:UPDATE')
+  @ApiOperation({ summary: 'Record a medicine return or wastage memo with stock and ledger update' })
+  async recordReturn(
+    @Body() dto: CreateMedicineReturnDto,
+    @CurrentUser() actor: AuthUserDto
+  ) {
+    const data = await this.service.recordReturn(dto, actor);
+    return {
+      message: 'Pharmacy return/wastage memo recorded',
       data,
     };
   }
