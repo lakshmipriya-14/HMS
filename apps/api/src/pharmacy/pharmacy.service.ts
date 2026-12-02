@@ -1,6 +1,14 @@
-import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { InventoryMovementType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { DispensePrescriptionDto, AdjustStockDto, AuthUserDto, Role } from '@multispeciality-hms/contracts';
+import {
+  AdjustStockDto,
+  AuthUserDto,
+  CreateMedicineReturnDto,
+  DispensePrescriptionDto,
+  Role,
+} from '@multispeciality-hms/contracts';
 import { resolveOperationalScope, assertBranchAccess } from '../common/utils/operational-scope';
 
 @Injectable()
@@ -433,6 +441,221 @@ export class PharmacyService {
       },
       orderBy: { id: 'desc' },
       take: 50,
+    });
+  }
+
+  async getReturns(actor: AuthUserDto, branchId?: string) {
+    const scope = resolveOperationalScope(actor, branchId);
+    return this.prisma.medicineReturn.findMany({
+      where: {
+        hospitalId: scope.hospitalId,
+        ...(scope.branchId ? { branchId: scope.branchId } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        medicine: {
+          select: {
+            id: true,
+            code: true,
+            brandName: true,
+            genericName: true,
+            strength: true,
+            dosageForm: true,
+          },
+        },
+        batch: {
+          select: {
+            id: true,
+            batchNumber: true,
+            expiryDate: true,
+            quantity: true,
+          },
+        },
+        patient: {
+          select: {
+            id: true,
+            uhid: true,
+            firstName: true,
+            lastName: true,
+          },
+        },
+        recordedBy: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+          },
+        },
+      },
+      take: 100,
+    });
+  }
+
+  async recordReturn(dto: CreateMedicineReturnDto, actor: AuthUserDto) {
+    if (!dto?.medicineId?.trim() || !dto?.batchId?.trim() || !dto?.reason?.trim()) {
+      throw new BadRequestException('Medicine ID, batch ID, and reason are required.');
+    }
+    if (!Number.isInteger(dto.quantity) || dto.quantity <= 0) {
+      throw new BadRequestException('Quantity must be a positive whole number.');
+    }
+    if (!['PATIENT_RETURN', 'EXPIRED_WASTAGE', 'DAMAGED_DISPOSAL'].includes(dto.returnType)) {
+      throw new BadRequestException('Invalid return type.');
+    }
+    if (!['QUARANTINE', 'BIO_WASTE_INCINERATION', 'VENDOR_CREDIT', 'RESTOCKED'].includes(dto.disposition)) {
+      throw new BadRequestException('Invalid return disposition.');
+    }
+    if (dto.returnType !== 'PATIENT_RETURN' && dto.disposition === 'RESTOCKED') {
+      throw new BadRequestException('Expired or damaged stock cannot be restocked.');
+    }
+
+    const scope = resolveOperationalScope(actor);
+
+    return this.prisma.$transaction(async (tx) => {
+      const batch = await tx.medicineBatch.findUnique({
+        where: { id: dto.batchId.trim() },
+        include: { medicine: true },
+      });
+      if (!batch) {
+        throw new NotFoundException('Medicine batch not found.');
+      }
+      if (batch.medicineId !== dto.medicineId.trim()) {
+        throw new BadRequestException('Selected batch does not belong to the specified medicine.');
+      }
+      if (batch.hospitalId !== scope.hospitalId || (scope.branchId && batch.branchId !== scope.branchId)) {
+        throw new ForbiddenException('Medicine batch does not belong to your hospital branch.');
+      }
+
+      let resolvedPatientId: string | undefined;
+      if (dto.patientId?.trim()) {
+        const patientKey = dto.patientId.trim();
+        const patient = await tx.patient.findFirst({
+          where: {
+            hospitalId: scope.hospitalId,
+            OR: [{ id: patientKey }, { uhid: patientKey }],
+          },
+          select: { id: true },
+        });
+        if (!patient) {
+          throw new NotFoundException('Patient record not found in this hospital.');
+        }
+        resolvedPatientId = patient.id;
+      }
+
+      let stockDelta = 0;
+      let movementType: InventoryMovementType = InventoryMovementType.PATIENT_RETURN;
+
+      if (dto.returnType === 'PATIENT_RETURN') {
+        movementType = InventoryMovementType.PATIENT_RETURN;
+        if (dto.disposition === 'RESTOCKED') {
+          stockDelta = dto.quantity;
+        }
+      } else {
+        movementType = InventoryMovementType.WASTAGE_DISPOSAL;
+        if (batch.quantity < dto.quantity) {
+          throw new BadRequestException(
+            `Insufficient batch quantity (${batch.quantity} available) for wastage disposal.`
+          );
+        }
+        stockDelta = -dto.quantity;
+      }
+
+      const year = new Date().getFullYear();
+      const count = await tx.medicineReturn.count();
+      const memoNumber = `MEMO-${year}-${String(count + 1).padStart(4, '0')}`;
+
+      const medicineReturn = await tx.medicineReturn.create({
+        data: {
+          memoNumber,
+          medicineId: batch.medicineId,
+          batchId: batch.id,
+          patientId: resolvedPatientId,
+          quantity: dto.quantity,
+          returnType: dto.returnType,
+          reason: dto.reason.trim(),
+          disposition: dto.disposition,
+          recordedByUserId: actor.id,
+          hospitalId: batch.hospitalId,
+          branchId: batch.branchId,
+        },
+        include: {
+          medicine: {
+            select: {
+              id: true,
+              code: true,
+              brandName: true,
+              genericName: true,
+              strength: true,
+              dosageForm: true,
+            },
+          },
+          batch: {
+            select: {
+              id: true,
+              batchNumber: true,
+              expiryDate: true,
+              quantity: true,
+            },
+          },
+          patient: {
+            select: {
+              id: true,
+              uhid: true,
+              firstName: true,
+              lastName: true,
+            },
+          },
+          recordedBy: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+            },
+          },
+        },
+      });
+
+      if (stockDelta !== 0) {
+        await tx.medicineBatch.update({
+          where: { id: batch.id },
+          data: { quantity: { increment: stockDelta } },
+        });
+        await tx.medicine.update({
+          where: { id: batch.medicineId },
+          data: { currentStock: { increment: stockDelta } },
+        });
+      }
+
+      const requestFingerprint = createHash('sha256')
+        .update(
+          JSON.stringify({
+            actorId: actor.id,
+            memoNumber,
+            medicineId: batch.medicineId,
+            batchId: batch.id,
+            patientId: resolvedPatientId || null,
+            returnType: dto.returnType,
+            disposition: dto.disposition,
+            quantity: dto.quantity,
+            reason: dto.reason.trim(),
+          })
+        )
+        .digest('hex');
+
+      await tx.inventoryMovement.create({
+        data: {
+          hospitalId: batch.hospitalId,
+          branchId: batch.branchId,
+          batchId: batch.id,
+          medicineId: batch.medicineId,
+          movementType,
+          quantityDelta: stockDelta,
+          idempotencyKey: `RET-${medicineReturn.id}`,
+          requestFingerprint,
+          performedByUserId: actor.id,
+        },
+      });
+
+      return medicineReturn;
     });
   }
 }
