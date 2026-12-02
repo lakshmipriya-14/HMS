@@ -352,6 +352,55 @@ export default function MedicalHistoryScreen() {
     }
   };
 
+  // Download helper: Inpatient Discharge Summary & Clearance PDF
+  const downloadDischargeSummaryPdf = async (adm: any) => {
+    const docUser = adm.admittingDoctor?.employee?.user;
+    const docName = docUser ? `Dr. ${docUser.firstName} ${docUser.lastName}` : 'Admitting Consultant';
+    const refId = adm.gatePassNumber || adm.admissionNumber || adm.id;
+    const meta = resolveBranchMeta(adm.branch);
+    const linkedInv = (data?.invoices || []).find((inv: any) => inv.admissionId === adm.id);
+    const billingCleared = Boolean(adm.billingCleared ?? (linkedInv?.status === 'PAID'));
+
+    setDownloadingId(adm.id + '-discharge');
+    try {
+      await downloadPatientReceiptPdf({
+        filename: `Discharge_Summary_${adm.admissionNumber || adm.id}`,
+        receiptId: refId,
+        documentTitle: 'INPATIENT DISCHARGE SUMMARY & CLEARANCE',
+        ...meta,
+        date: String(adm.dischargedAt || adm.admittedAt || '').slice(0, 10),
+        status: adm.status || 'DISCHARGED',
+        patientName: patientFullName,
+        patientUhid: data?.patient?.uhid,
+        patientEmail: data?.patient?.email || data?.patient?.user?.email || user?.email,
+        patientPhone: data?.patient?.phone,
+        department: `${adm.ward?.name || 'Inpatient Ward'} · Bed ${adm.bed?.bedNumber || '-'} · ${docName}`,
+        items: [
+          {
+            description: 'Admission Period',
+            detail: `Admitted: ${String(adm.admittedAt || '').slice(0, 10)}`,
+            amount: adm.dischargedAt ? `Discharged: ${String(adm.dischargedAt).slice(0, 10)}` : 'Active',
+          },
+          {
+            description: '4-Way Clearance Status',
+            detail: `Pharmacy: ${adm.pharmacyCleared ? 'Cleared' : 'Pending'} | Lab: ${adm.labCleared ? 'Cleared' : 'Pending'} | Nursing: ${adm.nursingCleared ? 'Cleared' : 'Pending'}`,
+            amount: `Billing: ${billingCleared ? 'Cleared' : 'Pending'}`,
+          },
+          {
+            description: 'Security Gate Pass',
+            detail: 'Official Ward Departure Authorization',
+            amount: adm.gatePassNumber || 'Pending 4-Way Clearance',
+          },
+        ],
+        notes: adm.dischargeSummary || 'Discharge summary pending physician finalization.',
+      });
+    } catch (err) {
+      Alert.alert('Download Failed', err instanceof Error ? err.message : 'Could not download discharge summary PDF.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   // Download helper: Invoice / Billing Receipt PDF
   const downloadInvoiceReceiptPdf = async (inv: any) => {
     const receiptId = inv.invoiceNumber || inv.id;
@@ -691,11 +740,21 @@ export default function MedicalHistoryScreen() {
 
             {(data?.admissions?.length ?? 0) > 0 && (
               <View style={[styles.itemsList, { marginTop: 18 }]}>
-                <Text style={styles.sectionSubHeader}>Inpatient Admissions</Text>
+                <Text style={styles.sectionSubHeader}>Inpatient Admissions & Discharge Summaries</Text>
                 {data.admissions.map((adm: any) => {
                   const admMeta = resolveBranchMeta(adm.branch);
                   const docUser = adm.admittingDoctor?.employee?.user;
                   const docName = docUser ? `Dr. ${docUser.firstName} ${docUser.lastName}` : 'Admitting Doctor';
+                  const linkedInv = (data?.invoices || []).find((inv: any) => inv.admissionId === adm.id);
+                  const billingCleared = Boolean(adm.billingCleared ?? (linkedInv?.status === 'PAID'));
+                  const clearanceItems = [
+                    { label: 'Pharmacy', cleared: Boolean(adm.pharmacyCleared) },
+                    { label: 'Lab', cleared: Boolean(adm.labCleared) },
+                    { label: 'Nursing', cleared: Boolean(adm.nursingCleared) },
+                    { label: 'Billing', cleared: billingCleared },
+                  ];
+                  const clearedCount = clearanceItems.filter((c) => c.cleared).length;
+
                   return (
                     <View key={adm.id} style={styles.historyCard}>
                       <View style={styles.historyCardTop}>
@@ -739,12 +798,56 @@ export default function MedicalHistoryScreen() {
                           </View>
                         )}
                       </View>
+
+                      {/* Live 4-Way Clearance & Gate Pass Status */}
+                      <View style={styles.digiSignBadge}>
+                        <ShieldCheck size={16} color={UyirinaiTheme.colors.primary} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.digiSignTitle}>
+                            {adm.gatePassNumber
+                              ? `Gate Pass Issued: ${adm.gatePassNumber}`
+                              : `Discharge Clearance: ${clearedCount}/4 Departments`}
+                          </Text>
+                          <Text style={styles.digiSignSub}>
+                            {clearanceItems
+                              .map((c) => `${c.label}: ${c.cleared ? 'Cleared' : 'Pending'}`)
+                              .join(' · ')}
+                          </Text>
+                        </View>
+                      </View>
+
                       {adm.dischargeSummary ? (
                         <View style={styles.diagnosisBox}>
                           <Text style={styles.diagnosisLabel}>Discharge Summary:</Text>
                           <Text style={styles.diagnosisText}>{adm.dischargeSummary}</Text>
                         </View>
-                      ) : null}
+                      ) : (
+                        <View style={styles.diagnosisBox}>
+                          <Text style={styles.diagnosisLabel}>Discharge Status:</Text>
+                          <Text style={styles.diagnosisText}>
+                            {adm.status === 'DISCHARGED'
+                              ? 'Discharge finalized; summary notes synced from clinical record.'
+                              : 'Inpatient care active — discharge summary will unlock upon physician sign-off.'}
+                          </Text>
+                        </View>
+                      )}
+
+                      {(adm.status === 'DISCHARGED' || adm.dischargeSummary || adm.gatePassNumber) && (
+                        <View style={[styles.reportActionsRow, { marginTop: 10 }]}>
+                          <Pressable
+                            style={styles.downloadReceiptBtn}
+                            onPress={() => void downloadDischargeSummaryPdf(adm)}
+                            disabled={downloadingId === adm.id + '-discharge'}
+                          >
+                            <Download size={15} color={UyirinaiTheme.colors.primary} />
+                            <Text style={styles.downloadReceiptText}>
+                              {downloadingId === adm.id + '-discharge'
+                                ? 'Downloading...'
+                                : 'Download Discharge Summary PDF'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      )}
                     </View>
                   );
                 })}

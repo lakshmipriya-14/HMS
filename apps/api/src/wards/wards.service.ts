@@ -1,6 +1,12 @@
-import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { AdmitPatientDto, DischargePatientDto, TransferBedDto, AuthUserDto } from '@multispeciality-hms/contracts';
+import {
+  AdmitPatientDto,
+  DischargePatientDto,
+  TransferBedDto,
+  UpdateDischargeClearanceDto,
+  AuthUserDto,
+} from '@multispeciality-hms/contracts';
 import { resolveOperationalScope, assertBranchAccess } from '../common/utils/operational-scope';
 
 @Injectable()
@@ -232,7 +238,13 @@ export class WardsService {
           },
         },
         vitals: { take: 1, orderBy: { createdAt: 'desc' } },
-        invoices: true,
+        invoices: {
+          include: {
+            items: true,
+            payments: true,
+            claims: { select: { id: true, status: true, approvedAmount: true } },
+          },
+        },
       },
     });
   }
@@ -260,6 +272,221 @@ export class WardsService {
       assertBranchAccess(actor, admission.branchId);
     }
     return admission;
+  }
+
+  private async generateGatePassNumber(): Promise<string> {
+    const year = new Date().getFullYear();
+    const prefix = `GP-${year}-`;
+    let maxSeq = 0;
+    if (typeof this.prisma.admission.findMany === 'function') {
+      const existing = await this.prisma.admission.findMany({
+        where: { gatePassNumber: { startsWith: prefix } },
+        select: { gatePassNumber: true },
+      });
+      for (const row of existing) {
+        const parsed = parseInt(String(row.gatePassNumber || '').slice(prefix.length), 10);
+        if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+      }
+    }
+    const clearedCount = typeof this.prisma.admission.count === 'function'
+      ? await this.prisma.admission.count({ where: { gatePassNumber: { not: null } } })
+      : 0;
+    const sequence = (Math.max(maxSeq, clearedCount) + 1).toString().padStart(4, '0');
+    return `${prefix}${sequence}`;
+  }
+
+  private buildClearanceResponse(admission: any) {
+    const invoices = Array.isArray(admission.invoices) ? admission.invoices : [];
+    const totalBilled = invoices.reduce((sum: number, inv: any) => sum + Number(inv.totalAmount || 0), 0);
+    const paidAmount = invoices.reduce((sum: number, inv: any) => sum + Number(inv.paidAmount || 0), 0);
+    const insuranceApproved = invoices.reduce((sum: number, inv: any) => {
+      const claims = Array.isArray(inv.claims) ? inv.claims : [];
+      const approved = claims
+        .filter((c: any) => ['APPROVED', 'PARTIALLY_APPROVED', 'SETTLED'].includes(String(c.status || '').toUpperCase()))
+        .reduce((cSum: number, c: any) => cSum + Number(c.approvedAmount || 0), 0);
+      return sum + approved;
+    }, 0);
+    const balance = Math.max(0, Math.round((totalBilled - paidAmount) * 100) / 100);
+
+    const pharmacyCleared = Boolean(admission.pharmacyCleared);
+    const labCleared = Boolean(admission.labCleared);
+    const nursingCleared = Boolean(admission.nursingCleared);
+    const billingCleared = Boolean(admission.billingCleared);
+    const allCleared = pharmacyCleared && labCleared && nursingCleared && billingCleared;
+
+    return {
+      admissionId: admission.id,
+      admissionNumber: admission.admissionNumber,
+      status: admission.status,
+      admittedAt: admission.admittedAt,
+      dischargedAt: admission.dischargedAt,
+      initialDiagnosis: admission.initialDiagnosis,
+      admissionReason: admission.admissionReason,
+      dischargeSummary: admission.dischargeSummary,
+      hospitalId: admission.hospitalId,
+      branchId: admission.branchId,
+      patient: admission.patient,
+      ward: admission.ward,
+      bed: admission.bed,
+      admittingDoctor: admission.admittingDoctor,
+      financialSummary: {
+        totalBilled,
+        paidAmount,
+        insuranceApproved,
+        balance,
+        invoiceCount: invoices.length,
+      },
+      invoices,
+      pharmacyCleared,
+      pharmacyClearedAt: admission.pharmacyClearedAt ?? null,
+      pharmacyClearedBy: admission.pharmacyClearedBy ?? null,
+      labCleared,
+      labClearedAt: admission.labClearedAt ?? null,
+      labClearedBy: admission.labClearedBy ?? null,
+      nursingCleared,
+      nursingClearedAt: admission.nursingClearedAt ?? null,
+      nursingClearedBy: admission.nursingClearedBy ?? null,
+      billingCleared,
+      billingClearedAt: admission.billingClearedAt ?? null,
+      billingClearedBy: admission.billingClearedBy ?? null,
+      gatePassNumber: admission.gatePassNumber ?? null,
+      allCleared,
+    };
+  }
+
+  private async fetchAdmissionForClearance(id: string) {
+    return this.prisma.admission.findUnique({
+      where: { id },
+      include: {
+        patient: {
+          select: {
+            id: true,
+            uhid: true,
+            firstName: true,
+            lastName: true,
+            gender: true,
+            dateOfBirth: true,
+            phone: true,
+          },
+        },
+        ward: { select: { id: true, name: true, code: true, floorNumber: true } },
+        bed: { select: { id: true, roomNumber: true, bedNumber: true, type: true, dailyRate: true } },
+        admittingDoctor: {
+          include: {
+            employee: { include: { user: { select: { firstName: true, lastName: true } } } },
+            department: { select: { id: true, name: true } },
+          },
+        },
+        invoices: {
+          include: {
+            items: true,
+            payments: true,
+            claims: { select: { id: true, status: true, approvedAmount: true } },
+          },
+        },
+      },
+    });
+  }
+
+  async getClearance(admissionId: string, actor?: AuthUserDto) {
+    const admission = await this.fetchAdmissionForClearance(admissionId);
+    if (!admission) throw new NotFoundException('Admission record not found');
+
+    if (actor) {
+      const scope = resolveOperationalScope(actor, admission.branchId);
+      if (admission.hospitalId !== scope.hospitalId) {
+        throw new ForbiddenException('Access denied to other hospital records.');
+      }
+      assertBranchAccess(actor, admission.branchId);
+    }
+
+    return this.buildClearanceResponse(admission);
+  }
+
+  async updateClearance(admissionId: string, dto: UpdateDischargeClearanceDto, actor?: AuthUserDto) {
+    const allowedDepts = new Set(['PHARMACY', 'LAB', 'NURSING', 'BILLING']);
+    const dept = String(dto?.department || '').trim().toUpperCase() as UpdateDischargeClearanceDto['department'];
+    if (!allowedDepts.has(dept) || typeof dto?.cleared !== 'boolean') {
+      throw new BadRequestException('Valid department (PHARMACY, LAB, NURSING, BILLING) and cleared boolean are required.');
+    }
+
+    const admission = await this.prisma.admission.findUnique({ where: { id: admissionId } });
+    if (!admission) throw new NotFoundException('Admission record not found');
+
+    if (actor) {
+      const scope = resolveOperationalScope(actor, admission.branchId);
+      if (admission.hospitalId !== scope.hospitalId) {
+        throw new ForbiddenException('Access denied to other hospital records.');
+      }
+      assertBranchAccess(actor, admission.branchId);
+    }
+
+    const now = new Date();
+    const officerName = actor
+      ? (`${actor.firstName || ''} ${actor.lastName || ''}`.trim() || actor.email)
+      : 'Authorized Officer';
+
+    const updateData: Record<string, any> = {};
+    if (dept === 'PHARMACY') {
+      updateData.pharmacyCleared = dto.cleared;
+      updateData.pharmacyClearedAt = dto.cleared ? now : null;
+      updateData.pharmacyClearedBy = dto.cleared ? officerName : null;
+    } else if (dept === 'LAB') {
+      updateData.labCleared = dto.cleared;
+      updateData.labClearedAt = dto.cleared ? now : null;
+      updateData.labClearedBy = dto.cleared ? officerName : null;
+    } else if (dept === 'NURSING') {
+      updateData.nursingCleared = dto.cleared;
+      updateData.nursingClearedAt = dto.cleared ? now : null;
+      updateData.nursingClearedBy = dto.cleared ? officerName : null;
+    } else if (dept === 'BILLING') {
+      updateData.billingCleared = dto.cleared;
+      updateData.billingClearedAt = dto.cleared ? now : null;
+      updateData.billingClearedBy = dto.cleared ? officerName : null;
+    }
+
+    const nextPharmacy = dept === 'PHARMACY' ? dto.cleared : Boolean(admission.pharmacyCleared);
+    const nextLab = dept === 'LAB' ? dto.cleared : Boolean(admission.labCleared);
+    const nextNursing = dept === 'NURSING' ? dto.cleared : Boolean(admission.nursingCleared);
+    const nextBilling = dept === 'BILLING' ? dto.cleared : Boolean(admission.billingCleared);
+    const allFourCleared = nextPharmacy && nextLab && nextNursing && nextBilling;
+
+    if (allFourCleared) {
+      const requestedGatePass = dto.gatePassNumber?.trim();
+      updateData.gatePassNumber = requestedGatePass || admission.gatePassNumber || (await this.generateGatePassNumber());
+    } else if (dto.gatePassNumber?.trim()) {
+      updateData.gatePassNumber = dto.gatePassNumber.trim();
+    } else if (!dto.cleared && admission.gatePassNumber) {
+      updateData.gatePassNumber = null;
+    }
+
+    await this.prisma.admission.update({
+      where: { id: admissionId },
+      data: updateData,
+    });
+
+    if (this.prisma.auditLog?.create && actor) {
+      await this.prisma.auditLog.create({
+        data: {
+          hospitalId: admission.hospitalId,
+          branchId: admission.branchId,
+          userId: actor.id,
+          userEmail: actor.email,
+          userRole: actor.role,
+          action: 'DISCHARGE_CLEARANCE',
+          resource: 'ADMISSION',
+          resourceId: admission.id,
+          details: {
+            department: dept,
+            cleared: dto.cleared,
+            gatePassNumber: updateData.gatePassNumber ?? admission.gatePassNumber ?? null,
+          },
+        },
+      });
+    }
+
+    const refreshed = await this.fetchAdmissionForClearance(admissionId);
+    return this.buildClearanceResponse(refreshed);
   }
 
   async admitPatient(dto: AdmitPatientDto, actor?: AuthUserDto) {

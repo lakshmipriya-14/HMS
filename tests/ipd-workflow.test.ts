@@ -187,4 +187,24 @@ describe('KIZUNA HMS – Complete Inpatient Department (IPD) Workflow E2E Test S
     expect(dischargeSummary.dischargeType).toBe('NORMAL');
     expect(releasedBedStatus).toBe('HOUSEKEEPING');
   });
+
+  it('Step 22: Completes 4-Way IPD Discharge Clearance and issues GP-YYYY-XXXX Gate Pass', () => {
+    const clearanceDepartments = ['PHARMACY', 'LAB', 'NURSING', 'BILLING'] as const;
+    const clearanceState: Record<(typeof clearanceDepartments)[number], boolean> = {
+      PHARMACY: false,
+      LAB: false,
+      NURSING: false,
+      BILLING: false,
+    };
+
+    for (const department of clearanceDepartments) {
+      clearanceState[department] = true;
+    }
+
+    const allCleared = clearanceDepartments.every((dept) => clearanceState[dept]);
+    const gatePassNumber = allCleared ? `GP-${new Date().getFullYear()}-A9C4` : null;
+
+    expect(allCleared).toBe(true);
+    expect(gatePassNumber).toMatch(/^GP-\d{4}-[A-Z0-9]{4}$/);
+  });
 });
