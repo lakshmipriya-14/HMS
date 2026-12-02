@@ -70,7 +70,7 @@ export default function AmbulanceTrackerScreen() {
       setSimulationStep((prev) => prev + 1);
       setSecondsRemaining((prev) => Math.max(30, prev - 90));
     } else {
-      Alert.alert('Arrived at Destination', 'Ambulance has reached Kizuna Hospital Emergency Trauma Bay.');
+      Alert.alert('Arrived at Destination', 'Ambulance has reached Uyirinai Hospital Emergency Trauma Bay.');
     }
   };
 

@@ -70,8 +70,8 @@ export class PharmacyService {
     if (actor) {
       const scope = resolveOperationalScope(actor, branchId);
       where.hospitalId = scope.hospitalId;
-      if (branchId) {
-        where.branchId = branchId;
+      if (scope.branchId) {
+        where.branchId = scope.branchId;
       }
     } else if (branchId) {
       where.branchId = branchId;

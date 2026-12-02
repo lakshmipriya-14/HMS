@@ -779,7 +779,6 @@ const styles = StyleSheet.create({
   tabBtnActive: { backgroundColor: '#1565C0' },
   tabBtnText: { fontSize: 12, fontWeight: '600', color: '#64748B' },
   tabBtnTextActive: { color: '#FFFFFF', fontWeight: '700' },
-  listContainer: { padding: 16 },
   emptyState: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40, gap: 8 },
   emptyTitle: { fontSize: 16, fontWeight: '700', color: '#475569' },
   emptySub: { fontSize: 12, color: '#94A3B8', textAlign: 'center', maxWidth: 260 },

@@ -619,7 +619,6 @@ const styles = StyleSheet.create({
   },
   sectionTitleHeader: { fontSize: 16, fontWeight: '800', color: '#183153' },
   sectionSubtitle: { fontSize: 11.5, color: '#94A3B8', fontWeight: '600' },
-  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
   deptBanner: {
     flexDirection: 'row',
     alignItems: 'center',
