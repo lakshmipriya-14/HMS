@@ -30,6 +30,7 @@ export interface LoginRequestDto {
 export interface AuthUserDto {
   id: string;
   email: string;
+  phone?: string;
   firstName: string;
   lastName: string;
   role: Role;

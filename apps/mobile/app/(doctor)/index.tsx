@@ -215,7 +215,7 @@ export default function DoctorDashboardScreen() {
       <View style={styles.statsGrid}>
         <Pressable
           style={styles.statCard}
-          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { period: 'TODAY' } })}
+          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { period: 'TODAY' } } as any)}
         >
           <View style={[styles.statIconBox, { backgroundColor: '#E8F1FC' }]}>
             <Calendar size={18} color={UyirinaiTheme.colors.primary} />
@@ -245,7 +245,7 @@ export default function DoctorDashboardScreen() {
 
         <Pressable
           style={styles.statCard}
-          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { status: 'COMPLETED' } })}
+          onPress={() => router.push({ pathname: '/(doctor)/appointments', params: { status: 'COMPLETED' } } as any)}
         >
           <View style={[styles.statIconBox, { backgroundColor: '#E0F2F1' }]}>
             <CheckCircle2 size={18} color={UyirinaiTheme.colors.secondary} />

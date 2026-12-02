@@ -883,7 +883,6 @@ const styles = StyleSheet.create({
   modalityTabActive: { backgroundColor: '#475569' },
   modalityTabText: { fontSize: 11, fontWeight: '700', color: '#64748B' },
   modalityTabTextActive: { color: '#FFFFFF' },
-  scroll: { flex: 1, padding: 14 },
   centerLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40 },
   loadingText: { marginTop: 10, fontSize: 13, color: '#64748B' },
   emptyView: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
