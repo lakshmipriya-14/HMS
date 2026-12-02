@@ -657,3 +657,62 @@ export interface BookPatientAppointmentDto {
   appointmentType?: 'OPD' | 'FOLLOW_UP' | 'EMERGENCY';
   priority?: 'ROUTINE' | 'URGENT' | 'STAT_EMERGENCY';
 }
+
+// Phase 0 Shared Contracts (Surgery, Returns, Radiology Safety, GPS, Discharge Clearance)
+export interface CreateSurgeryCaseDto {
+  patientId: string;
+  surgeonId?: string;
+  procedureName: string;
+  otRoom: string;
+  scheduledDate: string;
+  scheduledTime: string;
+  estimatedDurationMin?: number;
+  anaesthesiaType: string;
+  anaesthetistName?: string;
+  priority?: 'ELECTIVE' | 'URGENT' | 'EMERGENCY';
+}
+
+export interface UpdateWhoChecklistDto {
+  stage: 'SIGN_IN' | 'TIME_OUT' | 'SIGN_OUT';
+  checklist: Record<string, boolean>;
+}
+
+export interface CompletePostOpNoteDto {
+  operativeFindings: string;
+  implantsUsed?: string;
+  estimatedBloodLossMl?: number;
+  pacuInstructions: string;
+}
+
+export interface CreateMedicineReturnDto {
+  medicineId: string;
+  batchId: string;
+  patientId?: string;
+  quantity: number;
+  returnType: 'PATIENT_RETURN' | 'EXPIRED_WASTAGE' | 'DAMAGED_DISPOSAL';
+  reason: string;
+  disposition: 'QUARANTINE' | 'BIO_WASTE_INCINERATION' | 'VENDOR_CREDIT' | 'RESTOCKED';
+}
+
+export interface RadiologySafetyScreeningDto {
+  creatinineVerified: boolean;
+  creatinineValue?: string;
+  pregnancyCleared: boolean;
+  pregnancyStatus?: string;
+  mriMetalCleared: boolean;
+  safetyNotes?: string;
+}
+
+export interface UpdateAmbulanceLocationDto {
+  currentLat: number;
+  currentLng: number;
+  speedKmh?: number;
+  etaMinutes?: number;
+  erRedFlag?: boolean;
+}
+
+export interface UpdateDischargeClearanceDto {
+  department: 'PHARMACY' | 'LAB' | 'NURSING' | 'BILLING';
+  cleared: boolean;
+  gatePassNumber?: string;
+}
