@@ -132,9 +132,18 @@ export const API_ENDPOINTS = {
     CATALOGUE: '/radiology/tests',
     ORDERS: '/radiology/orders',
     WORKLIST: '/radiology/worklist',
+    SAFETY_SCREENING: (id: string) => `/radiology/orders/${id}/safety-screening`,
     UPDATE_STATUS: (id: string) => `/radiology/orders/${id}/status`,
     UPLOAD_REPORT: (id: string) => `/radiology/orders/${id}/report`,
     RELEASE: (id: string) => `/radiology/orders/${id}/release`,
+  },
+
+  // Operation Theatre & Surgery
+  SURGERY: {
+    BASE: '/surgeries',
+    BY_ID: (id: string) => `/surgeries/${id}`,
+    WHO_CHECKLIST: (id: string) => `/surgeries/${id}/who-checklist`,
+    POST_OP: (id: string) => `/surgeries/${id}/post-op`,
   },
 
   // Wards & Beds
@@ -147,6 +156,7 @@ export const API_ENDPOINTS = {
     ADMIT_PATIENT: '/wards/admit',
     TRANSFER_PATIENT: '/wards/transfer',
     DISCHARGE_PATIENT: (admissionId: string) => `/wards/admissions/${admissionId}/discharge`,
+    CLEARANCE: (admissionId: string) => `/wards/admissions/${admissionId}/clearance`,
   },
 
   // Billing & Insurance
@@ -167,6 +177,7 @@ export const API_ENDPOINTS = {
     REQUESTS: '/ambulance/requests',
     DISPATCH: (requestId: string) => `/ambulance/requests/${requestId}/dispatch`,
     UPDATE_STATUS: (tripId: string) => `/ambulance/trips/${tripId}/status`,
+    UPDATE_LOCATION: (tripId: string) => `/ambulance/trips/${tripId}/location`,
     ACTIVE_TRIPS: '/ambulance/trips/active',
   },
 

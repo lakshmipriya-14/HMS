@@ -26,6 +26,8 @@ import { ReportsModule } from './reports/reports.module';
 import { SuperAdminModule } from './super-admin/super-admin.module';
 import { ApprovalsModule } from './approvals/approvals.module';
 import { DepartmentAdminModule } from './department-admin/department-admin.module';
+import { SurgeryModule } from './surgery/surgery.module';
+import { RealtimeModule } from './realtime/realtime.module';
 
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
@@ -63,6 +65,8 @@ import { LoggerMiddleware } from './common/middleware/logger.middleware';
     SuperAdminModule,
     ApprovalsModule,
     DepartmentAdminModule,
+    SurgeryModule,
+    RealtimeModule,
   ],
   providers: [
     {

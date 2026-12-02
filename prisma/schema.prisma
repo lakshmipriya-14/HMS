@@ -120,6 +120,8 @@ model Branch {
   drivers AmbulanceDriver[]
   beds Bed[]
   prescriptionItems PrescriptionItem[]
+  surgeryCases SurgeryCase[]
+  medicineReturns MedicineReturn[]
   @@unique([hospitalId, code])
   @@unique([id, hospitalId])
 
@@ -193,6 +195,8 @@ model User {
   receivedPayments Payment[] @relation("PaymentReceiver")
   pharmacistDispensingRecords DispensingRecord[] @relation("DispensingPharmacist")
   performedInventoryMovements InventoryMovement[] @relation("InventoryPerformer")
+  recordedMedicineReturns MedicineReturn[] @relation("MedicineReturnRecorder")
+  radiologySafetyChecks RadiologyOrder[] @relation("RadiologySafetyOfficer")
 
 
 
@@ -383,6 +387,7 @@ model Doctor {
   labOrders              LabOrder[]
   radiologyOrders        RadiologyOrder[]
   admissions             Admission[]
+  surgeryCases           SurgeryCase[]
 
   @@index([departmentId])
   @@index([designation])
@@ -478,6 +483,8 @@ model Patient {
   insuranceClaims          InsuranceClaim[]
   patientDocuments         PatientDocument[]
   appointmentRequests      AppointmentRequest[]
+  surgeryCases             SurgeryCase[]
+  medicineReturns          MedicineReturn[]
 
 
   @@index([phone])
@@ -932,6 +939,7 @@ model Medicine {
   batches           MedicineBatch[]
   prescriptionItems PrescriptionItem[]
   inventoryMovements InventoryMovement[]
+  medicineReturns   MedicineReturn[]
 
   @@index([brandName])
   @@index([genericName])
@@ -954,6 +962,7 @@ model MedicineBatch {
 
   dispensingRecords DispensingRecord[]
   inventoryMovements InventoryMovement[]
+  medicineReturns   MedicineReturn[]
 
   @@unique([branchId, medicineId, batchNumber])
   @@index([medicineId])
@@ -1015,6 +1024,15 @@ model RadiologyOrder {
   impression         String?
   criticalAlert      Boolean       @default(false)
   imageUrl           String?
+  creatinineVerified Boolean       @default(false)
+  creatinineValue    String?
+  pregnancyCleared   Boolean       @default(false)
+  pregnancyStatus    String?
+  mriMetalCleared    Boolean       @default(false)
+  safetyNotes        String?
+  safetyClearedAt    DateTime?
+  safetyClearedByUserId String?
+  safetyClearedBy User? @relation("RadiologySafetyOfficer", fields: [safetyClearedByUserId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
   reportReleasedAt   DateTime?
   releasedByUserId   String?
   releasedBy User? @relation("RadiologyOrderReleaser", fields: [releasedByUserId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
@@ -1105,6 +1123,19 @@ model Admission {
   admittedAt         DateTime                   @default(now())
   dischargedAt       DateTime?
   dischargeSummary   String?
+  pharmacyCleared    Boolean                    @default(false)
+  pharmacyClearedAt  DateTime?
+  pharmacyClearedBy  String?
+  labCleared         Boolean                    @default(false)
+  labClearedAt       DateTime?
+  labClearedBy       String?
+  nursingCleared     Boolean                    @default(false)
+  nursingClearedAt   DateTime?
+  nursingClearedBy   String?
+  billingCleared     Boolean                    @default(false)
+  billingClearedAt   DateTime?
+  billingClearedBy   String?
+  gatePassNumber     String?
   hospitalId String @db.Uuid
   branchId String
   branch Branch @relation(fields: [branchId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
@@ -1286,6 +1317,12 @@ model AmbulanceTrip {
   arrivedSceneAt          DateTime?
   arrivedHospitalAt       DateTime?
   completedAt             DateTime?
+  currentLat              Float?
+  currentLng              Float?
+  speedKmh                Int?
+  etaMinutes              Int?
+  lastLocationAt          DateTime?
+  erRedFlagSentAt         DateTime?
   hospitalId String @db.Uuid
   branchId String
   branch Branch @relation(fields: [branchId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
@@ -1362,6 +1399,8 @@ enum InventoryMovementType {
   OPENING_BALANCE
   DISPENSE
   DISPENSE_REVERSAL
+  PATIENT_RETURN
+  WASTAGE_DISPOSAL
 }
 
 model PasswordResetChallenge {
@@ -1471,4 +1510,70 @@ model ReportExportJob {
   @@index([hospitalId, branchId, status, createdAt])
   @@index([requestedById, createdAt])
 
+}
+
+// ==========================================
+// 15. OPERATION THEATRE (SURGERY) & RETURNS
+// ==========================================
+
+model SurgeryCase {
+  id                   String    @id @default(uuid())
+  caseNumber           String    @unique // OT-YYYY-XXXX
+  patientId            String
+  patient              Patient   @relation(fields: [patientId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
+  surgeonId            String
+  surgeon              Doctor    @relation(fields: [surgeonId, hospitalId, branchId], references: [id, hospitalId, branchId], onDelete: Restrict)
+  hospitalId           String    @db.Uuid
+  branchId             String
+  branch               Branch    @relation(fields: [branchId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
+  procedureName        String
+  otRoom               String
+  scheduledDate        DateTime  @db.Date
+  scheduledTime        String
+  estimatedDurationMin Int       @default(90)
+  anaesthesiaType      String
+  anaesthetistName     String?
+  priority             String    @default("ELECTIVE") // ELECTIVE, URGENT, EMERGENCY
+  status               String    @default("SCHEDULED") // SCHEDULED, SIGN_IN_DONE, TIME_OUT_DONE, POST_OP_DONE, COMPLETED, CANCELLED
+  signInChecklist      Json?
+  timeOutChecklist     Json?
+  signOutChecklist     Json?
+  operativeFindings    String?
+  implantsUsed         String?
+  estimatedBloodLossMl Int?
+  pacuInstructions     String?
+  completedAt          DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([hospitalId, branchId])
+  @@index([patientId])
+  @@index([surgeonId])
+  @@index([scheduledDate])
+  @@unique([id, hospitalId, branchId])
+}
+
+model MedicineReturn {
+  id               String        @id @default(uuid())
+  memoNumber       String        @unique // MEMO-YYYY-XXXX
+  medicineId       String
+  medicine         Medicine      @relation(fields: [medicineId], references: [id], onDelete: Restrict)
+  batchId          String
+  batch            MedicineBatch @relation(fields: [batchId, hospitalId, branchId], references: [id, hospitalId, branchId], onDelete: Restrict)
+  patientId        String?
+  patient          Patient?      @relation(fields: [patientId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
+  quantity         Int
+  returnType       String        // PATIENT_RETURN, EXPIRED_WASTAGE, DAMAGED_DISPOSAL
+  reason           String
+  disposition      String        // QUARANTINE, BIO_WASTE_INCINERATION, VENDOR_CREDIT, RESTOCKED
+  recordedByUserId String
+  recordedBy       User          @relation("MedicineReturnRecorder", fields: [recordedByUserId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
+  hospitalId       String        @db.Uuid
+  branchId         String
+  branch           Branch        @relation(fields: [branchId, hospitalId], references: [id, hospitalId], onDelete: Restrict)
+  createdAt        DateTime      @default(now())
+
+  @@index([hospitalId, branchId])
+  @@index([batchId])
+  @@index([patientId])
 }

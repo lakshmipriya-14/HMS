@@ -1,12 +1,19 @@
 import type {
   BookPatientAppointmentDto,
   BookingOptionsDto,
+  CompletePostOpNoteDto,
+  CreateMedicineReturnDto,
+  CreateSurgeryCaseDto,
   DoctorLeaveItemDto,
   DoctorRoundNoteDto,
   DoctorSlotAvailabilityDto,
   DoctorWorkspaceDto,
+  RadiologySafetyScreeningDto,
   RequestDoctorLeaveDto,
+  UpdateAmbulanceLocationDto,
+  UpdateDischargeClearanceDto,
   UpdateDoctorSelfProfileDto,
+  UpdateWhoChecklistDto,
 } from '@multispeciality-hms/contracts';
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import {
@@ -555,6 +562,16 @@ export class AalayamApiClient {
       const res = await this.instance.post<ApiResponse<any>>('/pharmacy/inventory/adjust', dto);
       return res.data;
     },
+    getReturns: async (branchId?: string) => {
+      const res = await this.instance.get<ApiResponse<any[]>>(API_ENDPOINTS.PHARMACY.RETURNS, {
+        params: { branchId },
+      });
+      return res.data;
+    },
+    recordReturn: async (dto: CreateMedicineReturnDto) => {
+      const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.PHARMACY.RETURNS, dto);
+      return res.data;
+    },
   };
 
   // --- MEMBER 7: Radiology Module ---
@@ -567,12 +584,39 @@ export class AalayamApiClient {
       const res = await this.instance.get<ApiResponse<any>>(API_ENDPOINTS.RADIOLOGY.WORKLIST);
       return res.data;
     },
+    submitSafetyScreening: async (orderId: string, dto: RadiologySafetyScreeningDto) => {
+      const res = await this.instance.post<ApiResponse<any>>(
+        API_ENDPOINTS.RADIOLOGY.SAFETY_SCREENING(orderId),
+        dto
+      );
+      return res.data;
+    },
     uploadReport: async (orderId: string, data: any) => {
       const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.RADIOLOGY.UPLOAD_REPORT(orderId), data);
       return res.data;
     },
     releaseReport: async (orderId: string) => {
       const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.RADIOLOGY.RELEASE(orderId));
+      return res.data;
+    },
+  };
+
+  // --- MEMBER 1: Operation Theatre & Surgery Module ---
+  public surgery = {
+    list: async (params?: { status?: string; branchId?: string }) => {
+      const res = await this.instance.get<ApiResponse<any[]>>(API_ENDPOINTS.SURGERY.BASE, { params });
+      return res.data;
+    },
+    create: async (dto: CreateSurgeryCaseDto) => {
+      const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.SURGERY.BASE, dto);
+      return res.data;
+    },
+    updateWhoChecklist: async (id: string, dto: UpdateWhoChecklistDto) => {
+      const res = await this.instance.patch<ApiResponse<any>>(API_ENDPOINTS.SURGERY.WHO_CHECKLIST(id), dto);
+      return res.data;
+    },
+    recordPostOp: async (id: string, dto: CompletePostOpNoteDto) => {
+      const res = await this.instance.patch<ApiResponse<any>>(API_ENDPOINTS.SURGERY.POST_OP(id), dto);
       return res.data;
     },
   };
@@ -635,6 +679,14 @@ export class AalayamApiClient {
     },
     deleteBed: async (bedId: string) => {
       const res = await this.instance.delete<ApiResponse<any>>(`/wards/beds/${bedId}`);
+      return res.data;
+    },
+    getClearance: async (admissionId: string) => {
+      const res = await this.instance.get<ApiResponse<any>>(API_ENDPOINTS.WARDS.CLEARANCE(admissionId));
+      return res.data;
+    },
+    updateClearance: async (admissionId: string, dto: UpdateDischargeClearanceDto) => {
+      const res = await this.instance.post<ApiResponse<any>>(API_ENDPOINTS.WARDS.CLEARANCE(admissionId), dto);
       return res.data;
     },
   };
@@ -702,6 +754,10 @@ export class AalayamApiClient {
     },
     updateTripStatus: async (tripId: string, status: any) => {
       const res = await this.instance.patch<ApiResponse<any>>(API_ENDPOINTS.AMBULANCE.UPDATE_STATUS(tripId), status);
+      return res.data;
+    },
+    updateLocation: async (tripId: string, dto: UpdateAmbulanceLocationDto) => {
+      const res = await this.instance.patch<ApiResponse<any>>(API_ENDPOINTS.AMBULANCE.UPDATE_LOCATION(tripId), dto);
       return res.data;
     },
   };
