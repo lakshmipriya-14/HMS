@@ -1,11 +1,15 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { resolveOperationalScope } from '../common/utils/operational-scope';
 import { AuthUserDto, CreateNursingTaskDto, RecordVitalsDto } from '@multispeciality-hms/contracts';
 
 @Injectable()
 export class NursingService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly realtime?: RealtimeGateway,
+  ) {}
 
   async getAssignedPatients(actor: AuthUserDto) {
     const { hospitalId, branchId } = resolveOperationalScope(actor);
@@ -90,6 +94,22 @@ export class NursingService {
         notes: dto.notes,
       },
     });
+
+    if (isAbnormal) {
+      this.realtime?.emitVitalsAlert(branchId, {
+        vitalsId: vitals.id,
+        patientId: dto.patientId,
+        admissionId: dto.admissionId,
+        temperature: dto.temperature,
+        systolicBp: dto.systolicBp,
+        diastolicBp: dto.diastolicBp,
+        pulseRate: dto.pulseRate,
+        oxygenSaturation: dto.oxygenSaturation,
+        bloodSugarMgDl: dto.bloodSugarMgDl,
+        isAbnormal: true,
+        recordedAt: vitals.createdAt,
+      });
+    }
 
     return vitals;
   }

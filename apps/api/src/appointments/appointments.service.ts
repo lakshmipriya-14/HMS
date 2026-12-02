@@ -1,6 +1,7 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import {
   AppointmentSource,
   AuthUserDto,
@@ -38,7 +39,10 @@ export function appointmentReadScope(actor: AuthUserDto, requestedBranchId?: str
 
 @Injectable()
 export class AppointmentsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly realtime?: RealtimeGateway,
+  ) {}
 
   private toMinutes(value: string): number {
     const [hours, mins] = value.split(':').map(Number);
@@ -291,7 +295,7 @@ export class AppointmentsService {
       : AppointmentSource.RECEPTION_WALK_IN;
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const created = await this.prisma.$transaction(async (tx) => {
         if (typeof (tx as any).$queryRaw === 'function') {
           const lockKey = `apt:${dto.doctorId}:${dto.appointmentDate}`;
           await (tx as any).$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text AS locked`;
@@ -410,6 +414,17 @@ export class AppointmentsService {
 
         return appointment;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      this.realtime?.emitQueueUpdated(created.branchId, {
+        action: 'CREATED',
+        appointmentId: created.id,
+        appointmentNumber: created.appointmentNumber,
+        doctorId: created.doctorId,
+        departmentId: created.departmentId,
+        tokenNumber: created.tokenNumber,
+        status: created.status,
+        patientName: `${created.patient?.firstName || ''} ${created.patient?.lastName || ''}`.trim(),
+      });
+      return created;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2002'].includes(error.code)) {
         throw new ConflictException('Another booking changed availability. Refresh before trying again.');
@@ -521,7 +536,9 @@ export class AppointmentsService {
   async startConsultation(id: string, actor: AuthUserDto) {
     if (actor.role !== Role.DOCTOR) throw new ForbiddenException('Only the assigned doctor can start a consultation.');
     const where = { ...appointmentReadScope(actor), id };
-    return this.prisma.$transaction(async (tx) => {
+    let emittedBranchId: string | undefined;
+    let emittedDoctorId: string | undefined;
+    const result = await this.prisma.$transaction(async (tx) => {
       const appointment = await tx.appointment.findFirst({ where });
       if (!appointment) throw new NotFoundException('Appointment not found.');
       if (appointment.status === 'IN_PROGRESS') return { id, status: appointment.status };
@@ -530,6 +547,8 @@ export class AppointmentsService {
         data: { status: 'IN_PROGRESS', checkInAt: appointment.checkInAt ?? new Date() },
       });
       if (!updated.count) throw new ConflictException('This appointment cannot start consultation in its current status.');
+      emittedBranchId = appointment.branchId;
+      emittedDoctorId = appointment.doctorId;
       await tx.auditLog.create({ data: {
         hospitalId: appointment.hospitalId, branchId: appointment.branchId, userId: actor.id,
         userEmail: actor.email, userRole: actor.role, action: 'UPDATE', resource: 'APPOINTMENT', resourceId: id,
@@ -537,6 +556,15 @@ export class AppointmentsService {
       } });
       return { id, status: 'IN_PROGRESS' };
     });
+    if (emittedBranchId) {
+      this.realtime?.emitQueueUpdated(emittedBranchId, {
+        action: 'CONSULTATION_STARTED',
+        appointmentId: id,
+        doctorId: emittedDoctorId,
+        status: 'IN_PROGRESS',
+      });
+    }
+    return result;
   }
 
   async getTodayQueue(actor: AuthUserDto, doctorId?: string, requestedBranchId?: string) {
@@ -595,7 +623,7 @@ export class AppointmentsService {
     if (actor.role === Role.PATIENT) throw new ForbiddenException('Check-in is handled at Reception.');
     const scope = appointmentReadScope(actor);
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short' }).format(new Date());
-    return this.prisma.$transaction(async (tx) => {
+    const checked = await this.prisma.$transaction(async (tx) => {
       const appointment = await tx.appointment.findFirst({ where: { ...scope, id } });
       if (!appointment) throw new NotFoundException('Appointment not found');
       if (appointment.status === 'CHECKED_IN') return appointment;
@@ -604,27 +632,38 @@ export class AppointmentsService {
         data: { status: 'CHECKED_IN', checkInAt: new Date() },
       });
       if (!updated.count) throw new ConflictException('Only today’s scheduled or confirmed appointments can be checked in.');
-      const checked = await tx.appointment.findUniqueOrThrow({
+      const row = await tx.appointment.findUniqueOrThrow({
         where: { id },
         include: {
           patient: { select: { firstName: true, lastName: true, uhid: true } },
           doctor: { select: { employee: { select: { userId: true } } } },
         },
       });
-      if (tx.notification?.create && checked.doctor?.employee?.userId) {
+      if (tx.notification?.create && row.doctor?.employee?.userId) {
         await tx.notification.create({
           data: {
-            hospitalId: checked.hospitalId,
-            branchId: checked.branchId,
-            userId: checked.doctor.employee.userId,
+            hospitalId: row.hospitalId,
+            branchId: row.branchId,
+            userId: row.doctor.employee.userId,
             type: 'APPOINTMENT',
             title: 'Patient Checked In',
-            message: `${checked.patient.firstName} ${checked.patient.lastName} (${checked.patient.uhid}) checked in for ${checked.appointmentTime} IST · Token #${checked.tokenNumber}.`,
+            message: `${row.patient.firstName} ${row.patient.lastName} (${row.patient.uhid}) checked in for ${row.appointmentTime} IST · Token #${row.tokenNumber}.`,
           },
         });
       }
-      return checked;
+      return row;
     });
+    if (checked?.branchId) {
+      this.realtime?.emitQueueUpdated(checked.branchId, {
+        action: 'CHECKED_IN',
+        appointmentId: checked.id,
+        appointmentNumber: checked.appointmentNumber,
+        doctorId: checked.doctorId,
+        tokenNumber: checked.tokenNumber,
+        status: checked.status,
+      });
+    }
+    return checked;
   }
 
   async reschedule(id: string, newDate: string, newTime: string, actor?: AuthUserDto) {
@@ -726,6 +765,16 @@ export class AppointmentsService {
       });
     }
 
+    this.realtime?.emitQueueUpdated(appointment.branchId, {
+      action: 'RESCHEDULED',
+      appointmentId: updated.id,
+      appointmentNumber: appointment.appointmentNumber,
+      doctorId: appointment.doctorId,
+      tokenNumber: updated.tokenNumber,
+      status: updated.status,
+      previousStatus: appointment.status,
+    });
+
     return updated;
   }
 
@@ -763,6 +812,16 @@ export class AppointmentsService {
         },
       });
     }
+
+    this.realtime?.emitQueueUpdated(appointment.branchId, {
+      action: 'CANCELLED',
+      appointmentId: updated.id,
+      appointmentNumber: appointment.appointmentNumber,
+      doctorId: appointment.doctorId,
+      tokenNumber: appointment.tokenNumber,
+      status: updated.status,
+      previousStatus: appointment.status,
+    });
 
     return updated;
   }
@@ -872,6 +931,16 @@ export class AppointmentsService {
         }).catch(() => {});
       }
     }
+
+    this.realtime?.emitQueueUpdated(appointment.branchId, {
+      action: 'STATUS_CHANGED',
+      appointmentId: updated.id,
+      appointmentNumber: appointment.appointmentNumber,
+      doctorId: appointment.doctorId,
+      tokenNumber: appointment.tokenNumber,
+      status: updated.status,
+      previousStatus: appointment.status,
+    });
 
     return updated;
   }

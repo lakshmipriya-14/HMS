@@ -1,6 +1,7 @@
 import { auditClinicalOrder, resolveClinicalOrderScope } from '../common/utils/clinical-order-scope';
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { CreateLabOrderDto, EnterLabResultsDto, AuthUserDto, Role } from '@multispeciality-hms/contracts';
 import { resolveOperationalScope, assertBranchAccess } from '../common/utils/operational-scope';
 
@@ -25,7 +26,10 @@ const ALLOWED_LAB_STATUSES = new Set([
 
 @Injectable()
 export class LaboratoryService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly realtime?: RealtimeGateway,
+  ) {}
 
   private assertLabStaff(actor?: AuthUserDto) {
     if (!actor) return;
@@ -352,6 +356,7 @@ export class LaboratoryService {
     const paramMetaMap = new Map(paramMetaList.map((p: any) => [p.id, p]));
 
     await this.prisma.labResult.deleteMany({ where: { labOrderId: dto.orderId } });
+    const criticalResults: Array<{ parameterId: string; parameterName: string; measuredValue: string; unit: string }> = [];
 
     for (const r of dto.results) {
       const meta = paramMetaMap.get(r.testParameterId) as any;
@@ -389,6 +394,15 @@ export class LaboratoryService {
           technicianNotes: dto.technicianNotes?.trim() || null,
         },
       });
+
+      if (computedCritical) {
+        criticalResults.push({
+          parameterId: r.testParameterId,
+          parameterName: meta?.name || r.testParameterId,
+          measuredValue: String(r.measuredValue).trim(),
+          unit: r.unit?.trim() || meta?.unit || '',
+        });
+      }
     }
 
     const nextStatus = dto.submitForVerification === false ? 'RESULTS_ENTERED' : 'AWAITING_VERIFICATION';
@@ -422,6 +436,17 @@ export class LaboratoryService {
         `Lab order ${order.orderNumber} results are entered and awaiting pathologist/in-charge verification.`,
         'LAB_RESULT',
       );
+    }
+
+    if (criticalResults.length > 0) {
+      this.realtime?.emitCriticalLabAlert(order.branchId, {
+        stage: 'RESULTS_ENTERED',
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        patientId: order.patientId,
+        status: nextStatus,
+        criticalResults,
+      });
     }
 
     return updated;
@@ -491,7 +516,7 @@ export class LaboratoryService {
       throw new ConflictException('Enter laboratory test results before publishing the report.');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const released = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.labOrder.updateMany({
         where: { id: orderId, reportReleasedAt: null },
         data: { status: 'COMPLETED', reportReleasedAt: new Date(), releasedByUserId },
@@ -563,6 +588,21 @@ export class LaboratoryService {
       const result = await tx.labOrder.findUniqueOrThrow({ where: { id: orderId } });
       return { ...result, workflowStatus: 'PUBLISHED' };
     });
+
+    if (order.results.some((r) => r.isCritical)) {
+      this.realtime?.emitCriticalLabAlert(order.branchId, {
+        stage: 'REPORT_RELEASED',
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        patientId: order.patientId,
+        uhid: order.patient?.uhid,
+        patientName: `${order.patient?.firstName || ''} ${order.patient?.lastName || ''}`.trim(),
+        status: 'COMPLETED',
+        workflowStatus: 'PUBLISHED',
+      });
+    }
+
+    return released;
   }
 
   async amendReport(

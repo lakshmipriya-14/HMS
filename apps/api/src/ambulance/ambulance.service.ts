@@ -1,11 +1,20 @@
-import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { CreateAmbulanceRequestDto, UpdateTripStatusDto, AuthUserDto } from '@multispeciality-hms/contracts';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
+import {
+  CreateAmbulanceRequestDto,
+  UpdateAmbulanceLocationDto,
+  UpdateTripStatusDto,
+  AuthUserDto,
+} from '@multispeciality-hms/contracts';
 import { resolveOperationalScope, assertBranchAccess } from '../common/utils/operational-scope';
 
 @Injectable()
 export class AmbulanceService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly realtime?: RealtimeGateway,
+  ) {}
 
   private async generateTripCode(): Promise<string> {
     const year = new Date().getFullYear();
@@ -242,6 +251,78 @@ export class AmbulanceService {
         resourceId: id,
         details: dto,
       },
+    });
+
+    return updated;
+  }
+
+  async updateTripLocation(tripId: string, dto: UpdateAmbulanceLocationDto, actor?: AuthUserDto) {
+    if (
+      typeof dto?.currentLat !== 'number' ||
+      !Number.isFinite(dto.currentLat) ||
+      dto.currentLat < -90 ||
+      dto.currentLat > 90 ||
+      typeof dto?.currentLng !== 'number' ||
+      !Number.isFinite(dto.currentLng) ||
+      dto.currentLng < -180 ||
+      dto.currentLng > 180
+    ) {
+      throw new BadRequestException('Valid currentLat (-90..90) and currentLng (-180..180) are required.');
+    }
+
+    const trip = await this.prisma.ambulanceTrip.findUnique({ where: { id: tripId } });
+    if (!trip) throw new NotFoundException('Trip not found');
+
+    if (actor) {
+      const scope = resolveOperationalScope(actor, trip.branchId);
+      if (trip.hospitalId !== scope.hospitalId) {
+        throw new ForbiddenException('Access denied to other hospital records.');
+      }
+      assertBranchAccess(actor, trip.branchId);
+    }
+
+    const now = new Date();
+    const speedKmh =
+      typeof dto.speedKmh === 'number' && Number.isFinite(dto.speedKmh)
+        ? Math.max(0, Math.round(dto.speedKmh))
+        : undefined;
+    const etaMinutes =
+      typeof dto.etaMinutes === 'number' && Number.isFinite(dto.etaMinutes)
+        ? Math.max(0, Math.round(dto.etaMinutes))
+        : undefined;
+
+    const updated = await this.prisma.ambulanceTrip.update({
+      where: { id: tripId },
+      data: {
+        currentLat: dto.currentLat,
+        currentLng: dto.currentLng,
+        ...(speedKmh !== undefined ? { speedKmh } : {}),
+        ...(etaMinutes !== undefined ? { etaMinutes } : {}),
+        lastLocationAt: now,
+        ...(dto.erRedFlag ? { erRedFlagSentAt: now } : {}),
+      },
+      include: {
+        ambulance: true,
+        driver: {
+          include: {
+            employee: { include: { user: { select: { firstName: true, lastName: true } } } },
+          },
+        },
+      },
+    });
+
+    this.realtime?.emitAmbulanceLocation(updated.branchId, {
+      tripId: updated.id,
+      tripCode: updated.tripCode,
+      vehicleNumber: updated.ambulance?.vehicleNumber,
+      currentLat: updated.currentLat,
+      currentLng: updated.currentLng,
+      speedKmh: updated.speedKmh,
+      etaMinutes: updated.etaMinutes,
+      lastLocationAt: updated.lastLocationAt,
+      erRedFlag: Boolean(dto.erRedFlag),
+      erRedFlagSentAt: updated.erRedFlagSentAt,
+      status: updated.status,
     });
 
     return updated;

@@ -3,7 +3,12 @@ import { AmbulanceService } from './ambulance.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RequirePermissions, Scoped } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
-import { CreateAmbulanceRequestDto, UpdateTripStatusDto, AuthUserDto } from '@multispeciality-hms/contracts';
+import {
+  CreateAmbulanceRequestDto,
+  UpdateAmbulanceLocationDto,
+  UpdateTripStatusDto,
+  AuthUserDto,
+} from '@multispeciality-hms/contracts';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 
 @ApiTags('Ambulance & Emergency Dispatch')
@@ -27,7 +32,7 @@ export class AmbulanceController {
     };
   }
 
-  @Get('active')
+  @Get(['active', 'trips/active'])
   @RequirePermissions('AMBULANCE:VIEW')
   @ApiOperation({ summary: 'Get active emergency dispatches and trips' })
   async getActiveTrips(
@@ -66,6 +71,23 @@ export class AmbulanceController {
     const data = await this.service.updateTripStatus(id, dto, actor);
     return {
       message: 'Ambulance trip status updated',
+      data,
+    };
+  }
+
+  @Patch('trips/:id/location')
+  @RequirePermissions('AMBULANCE:UPDATE')
+  @ApiOperation({ summary: 'Update live ambulance GPS coordinates, speed, ETA, and ER red-flag status' })
+  async updateTripLocation(
+    @Param('id') id: string,
+    @Body() dto: UpdateAmbulanceLocationDto,
+    @CurrentUser() actor?: AuthUserDto
+  ) {
+    const data = await this.service.updateTripLocation(id, dto, actor);
+    return {
+      message: dto.erRedFlag
+        ? 'Ambulance GPS location and ER Red-Flag alert transmitted'
+        : 'Ambulance GPS location updated',
       data,
     };
   }

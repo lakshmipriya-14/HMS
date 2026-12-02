@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,27 +8,37 @@ import {
   TextInput,
   Modal,
   Alert,
+  ActivityIndicator,
+  RefreshControl,
 } from 'react-native';
 import {
   CheckCircle2,
-  AlertCircle,
   FileCheck,
-  Building,
-  User,
-  BedDouble,
   Pill,
   FlaskConical,
   HeartPulse,
   CreditCard,
   Printer,
-  ChevronRight,
   ShieldAlert,
   X,
   Search,
+  RefreshCw,
 } from 'lucide-react-native';
+import { apiRequest, mobileApiClient } from '../../services/api';
+
+type DeptKey = 'pharmacy' | 'laboratory' | 'nursing' | 'billing';
+type ApiDepartment = 'PHARMACY' | 'LAB' | 'NURSING' | 'BILLING';
+
+interface ClearanceDeptState {
+  signed: boolean;
+  officer?: string;
+  time?: string;
+  note?: string;
+}
 
 interface ClearancePatient {
   id: string;
+  isFallback?: boolean;
   uhid: string;
   admissionId: string;
   name: string;
@@ -37,6 +47,7 @@ interface ClearancePatient {
   ward: string;
   bed: string;
   admittedOn: string;
+  dischargedOn?: string;
   attendingDoctor: string;
   diagnosis: string;
   financials: {
@@ -46,18 +57,26 @@ interface ClearancePatient {
     balancePayable: number;
   };
   clearances: {
-    pharmacy: { signed: boolean; officer?: string; time?: string; note?: string };
-    laboratory: { signed: boolean; officer?: string; time?: string; note?: string };
-    nursing: { signed: boolean; officer?: string; time?: string; note?: string };
-    billing: { signed: boolean; officer?: string; time?: string; note?: string };
+    pharmacy: ClearanceDeptState;
+    laboratory: ClearanceDeptState;
+    nursing: ClearanceDeptState;
+    billing: ClearanceDeptState;
   };
   dischargeApproved: boolean;
   gatePassNo?: string;
 }
 
-const INITIAL_CLEARANCE_PATIENTS: ClearancePatient[] = [
+const DEPT_TO_API: Record<DeptKey, ApiDepartment> = {
+  pharmacy: 'PHARMACY',
+  laboratory: 'LAB',
+  nursing: 'NURSING',
+  billing: 'BILLING',
+};
+
+const FALLBACK_CLEARANCE_PATIENTS: ClearancePatient[] = [
   {
     id: 'clr-01',
+    isFallback: true,
     uhid: 'KZN-2026-0042',
     admissionId: 'ADM-2026-091',
     name: 'Meenakshi Sundaram',
@@ -102,6 +121,7 @@ const INITIAL_CLEARANCE_PATIENTS: ClearancePatient[] = [
   },
   {
     id: 'clr-02',
+    isFallback: true,
     uhid: 'KZN-2026-0019',
     admissionId: 'ADM-2026-088',
     name: 'Suresh Kumar',
@@ -147,106 +167,292 @@ const INITIAL_CLEARANCE_PATIENTS: ClearancePatient[] = [
     dischargeApproved: true,
     gatePassNo: 'GP-2026-0442',
   },
-  {
-    id: 'clr-03',
-    uhid: 'KZN-2026-0077',
-    admissionId: 'ADM-2026-094',
-    name: 'Gopalakrishnan V.',
-    age: 67,
-    gender: 'Male',
-    ward: 'General Medical Ward - 2nd Floor',
-    bed: 'Bed 22',
-    admittedOn: '22 Nov 2026',
-    attendingDoctor: 'Dr. Kavitha Mohan (Internal Med)',
-    diagnosis: 'Community Acquired Pneumonia - Resolved',
+];
+
+function formatShortDateTime(iso?: string | null): string | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return undefined;
+  return d.toLocaleString([], {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function calcAge(dob?: string | null): number {
+  if (!dob) return 0;
+  const parsed = new Date(dob);
+  if (!Number.isFinite(parsed.getTime())) return 0;
+  return Math.max(0, Math.floor((Date.now() - parsed.getTime()) / (365.25 * 24 * 3600 * 1000)));
+}
+
+function mapClearanceRecord(raw: any): ClearancePatient {
+  const patient = raw.patient || {};
+  const docUser = raw.admittingDoctor?.employee?.user;
+  const docName = docUser
+    ? `Dr. ${docUser.firstName || ''} ${docUser.lastName || ''}`.trim()
+    : 'Attending Consultant';
+  const deptName = raw.admittingDoctor?.department?.name;
+
+  const invoices = Array.isArray(raw.invoices) ? raw.invoices : [];
+  const totalCharges =
+    raw.financialSummary?.totalBilled ??
+    invoices.reduce((sum: number, inv: any) => sum + Number(inv.totalAmount || 0), 0);
+  const paidAmount =
+    raw.financialSummary?.paidAmount ??
+    invoices.reduce((sum: number, inv: any) => sum + Number(inv.paidAmount || 0), 0);
+  const insuranceApproved =
+    raw.financialSummary?.insuranceApproved ??
+    invoices.reduce((sum: number, inv: any) => {
+      const claims = Array.isArray(inv.claims) ? inv.claims : [];
+      return (
+        sum +
+        claims
+          .filter((c: any) => ['APPROVED', 'PARTIALLY_APPROVED', 'SETTLED'].includes(String(c.status || '').toUpperCase()))
+          .reduce((cSum: number, c: any) => cSum + Number(c.approvedAmount || 0), 0)
+      );
+    }, 0);
+  const balancePayable =
+    raw.financialSummary?.balance ?? Math.max(0, Math.round((totalCharges - paidAmount) * 100) / 100);
+
+  const pharmacySigned = Boolean(raw.pharmacyCleared);
+  const labSigned = Boolean(raw.labCleared);
+  const nursingSigned = Boolean(raw.nursingCleared);
+  const billingSigned = Boolean(raw.billingCleared);
+  const allCleared = pharmacySigned && labSigned && nursingSigned && billingSigned;
+
+  return {
+    id: raw.admissionId || raw.id,
+    isFallback: false,
+    uhid: patient.uhid || 'N/A',
+    admissionId: raw.admissionNumber || raw.id,
+    name: `${patient.firstName || 'Inpatient'} ${patient.lastName || ''}`.trim(),
+    age: calcAge(patient.dateOfBirth),
+    gender: patient.gender || 'Unknown',
+    ward: raw.ward?.name || 'General Ward',
+    bed: raw.bed?.bedNumber ? `Bed ${raw.bed.bedNumber}` : 'Assigned Bed',
+    admittedOn: formatShortDateTime(raw.admittedAt) || 'Admitted',
+    dischargedOn: formatShortDateTime(raw.dischargedAt),
+    attendingDoctor: deptName ? `${docName} (${deptName})` : docName,
+    diagnosis: raw.initialDiagnosis || raw.admissionReason || 'Inpatient Care',
     financials: {
-      totalCharges: 38500,
-      advancePaid: 15000,
-      insuranceApproved: 0,
-      balancePayable: 23500,
+      totalCharges,
+      advancePaid: Math.max(0, paidAmount - insuranceApproved),
+      insuranceApproved,
+      balancePayable,
     },
     clearances: {
       pharmacy: {
-        signed: true,
-        officer: 'Pharm. K. Sundar',
-        time: 'Today 10:15 AM',
-        note: 'Oral antibiotics transitioned',
+        signed: pharmacySigned,
+        officer: raw.pharmacyClearedBy || undefined,
+        time: formatShortDateTime(raw.pharmacyClearedAt),
+        note: pharmacySigned
+          ? `Cleared ${formatShortDateTime(raw.pharmacyClearedAt) || ''}`.trim()
+          : 'Awaiting pharmacy stock & medication reconciliation',
       },
       laboratory: {
-        signed: false,
-        note: 'Sputum culture sensitivity report pending',
+        signed: labSigned,
+        officer: raw.labClearedBy || undefined,
+        time: formatShortDateTime(raw.labClearedAt),
+        note: labSigned
+          ? `Cleared ${formatShortDateTime(raw.labClearedAt) || ''}`.trim()
+          : 'Awaiting final lab authorization check',
       },
       nursing: {
-        signed: true,
-        officer: 'Nurse R. Stella',
-        time: 'Today 10:30 AM',
-        note: 'IV cannula removed, O2 sat 99% on room air',
+        signed: nursingSigned,
+        officer: raw.nursingClearedBy || undefined,
+        time: formatShortDateTime(raw.nursingClearedAt),
+        note: nursingSigned
+          ? `Cleared ${formatShortDateTime(raw.nursingClearedAt) || ''}`.trim()
+          : 'Awaiting ward handover & line removal sign-off',
       },
       billing: {
-        signed: false,
-        note: 'Awaiting lab clearance before final bill audit',
+        signed: billingSigned,
+        officer: raw.billingClearedBy || undefined,
+        time: formatShortDateTime(raw.billingClearedAt),
+        note: billingSigned
+          ? `Settled & cleared ${formatShortDateTime(raw.billingClearedAt) || ''}`.trim()
+          : balancePayable > 0
+          ? `Outstanding balance ₹${balancePayable.toLocaleString('en-IN')} pending`
+          : 'Ready for final cashier sign-off',
       },
     },
-    dischargeApproved: false,
-  },
-];
+    dischargeApproved: allCleared,
+    gatePassNo: raw.gatePassNumber || undefined,
+  };
+}
 
 export default function DischargeClearanceScreen() {
-  const [patients, setPatients] = useState<ClearancePatient[]>(INITIAL_CLEARANCE_PATIENTS);
+  const [patients, setPatients] = useState<ClearancePatient[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [usingFallback, setUsingFallback] = useState(false);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selectedPatient, setSelectedPatient] = useState<ClearancePatient | null>(null);
   const [slipModalVisible, setSlipModalVisible] = useState(false);
 
+  const loadAdmissions = useCallback(async () => {
+    try {
+      setLoading(true);
+      const res = await apiRequest<any[]>('/wards/admissions');
+      const rawAdmissions = Array.isArray(res?.data) ? res.data : [];
+
+      if (rawAdmissions.length === 0) {
+        setPatients(FALLBACK_CLEARANCE_PATIENTS);
+        setUsingFallback(true);
+        return;
+      }
+
+      const settled = await Promise.allSettled(
+        rawAdmissions.map((adm) => mobileApiClient.wards.getClearance(adm.id)),
+      );
+
+      const mapped = rawAdmissions.map((adm, idx) => {
+        const result = settled[idx];
+        if (result.status === 'fulfilled' && result.value?.data) {
+          return mapClearanceRecord(result.value.data);
+        }
+        return mapClearanceRecord(adm);
+      });
+
+      setPatients(mapped);
+      setUsingFallback(false);
+    } catch {
+      setPatients((prev) => (prev.length > 0 ? prev : FALLBACK_CLEARANCE_PATIENTS));
+      setUsingFallback(true);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAdmissions();
+  }, [loadAdmissions]);
+
+  const onRefresh = () => {
+    setRefreshing(true);
+    void loadAdmissions();
+  };
+
   // Toggle specific clearance sign-off
-  const toggleClearance = (
-    patientId: string,
-    dept: 'pharmacy' | 'laboratory' | 'nursing' | 'billing'
-  ) => {
-    setPatients((prev) =>
-      prev.map((pat) => {
-        if (pat.id !== patientId) return pat;
+  const toggleClearance = async (patientId: string, dept: DeptKey) => {
+    const target = patients.find((p) => p.id === patientId);
+    if (!target) return;
 
-        const current = pat.clearances[dept];
-        const nextSigned = !current.signed;
-        const updatedDept = {
-          ...current,
-          signed: nextSigned,
-          officer: nextSigned ? 'Cashier / Desk Officer' : undefined,
-          time: nextSigned ? 'Just now' : undefined,
-          note: nextSigned ? 'Digitally authorized at station' : 'Sign-off revoked',
-        };
+    const current = target.clearances[dept];
+    const nextSigned = !current.signed;
 
-        const newClearances = { ...pat.clearances, [dept]: updatedDept };
+    if (target.isFallback) {
+      setPatients((prev) =>
+        prev.map((pat) => {
+          if (pat.id !== patientId) return pat;
+          const updatedDept: ClearanceDeptState = {
+            ...pat.clearances[dept],
+            signed: nextSigned,
+            officer: nextSigned ? 'Cashier / Desk Officer' : undefined,
+            time: nextSigned ? 'Just now' : undefined,
+            note: nextSigned ? 'Digitally authorized at station (demo)' : 'Sign-off revoked',
+          };
+          const newClearances = { ...pat.clearances, [dept]: updatedDept };
+          const allSigned =
+            newClearances.pharmacy.signed &&
+            newClearances.laboratory.signed &&
+            newClearances.nursing.signed &&
+            newClearances.billing.signed;
+          const updatedPatient: ClearancePatient = {
+            ...pat,
+            clearances: newClearances,
+            dischargeApproved: allSigned,
+            gatePassNo:
+              allSigned && !pat.gatePassNo
+                ? `GP-2026-${Math.floor(1000 + Math.random() * 9000)}`
+                : pat.gatePassNo,
+          };
+          if (selectedPatient?.id === patientId) {
+            setSelectedPatient(updatedPatient);
+          }
+          return updatedPatient;
+        }),
+      );
+      return;
+    }
 
-        // Check if all 4 are signed
-        const allSigned =
-          newClearances.pharmacy.signed &&
-          newClearances.laboratory.signed &&
-          newClearances.nursing.signed &&
-          newClearances.billing.signed;
+    const key = `${patientId}:${dept}`;
+    setSavingKey(key);
+    try {
+      const res = await mobileApiClient.wards.updateClearance(patientId, {
+        department: DEPT_TO_API[dept],
+        cleared: nextSigned,
+      });
 
-        const updatedPatient: ClearancePatient = {
-          ...pat,
-          clearances: newClearances,
-          dischargeApproved: allSigned,
-          gatePassNo: allSigned && !pat.gatePassNo ? `GP-2026-${Math.floor(1000 + Math.random() * 9000)}` : pat.gatePassNo,
-        };
-
+      if (res?.data) {
+        const updatedPatient = mapClearanceRecord(res.data);
+        setPatients((prev) => prev.map((p) => (p.id === patientId ? updatedPatient : p)));
         if (selectedPatient?.id === patientId) {
           setSelectedPatient(updatedPatient);
         }
+        if (updatedPatient.dischargeApproved && updatedPatient.gatePassNo && nextSigned) {
+          Alert.alert(
+            '4-Way Clearance Complete',
+            `Gate Pass ${updatedPatient.gatePassNo} has been generated for ${updatedPatient.name}.`,
+          );
+        }
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Clearance Update Failed',
+        err?.message || 'Unable to persist departmental clearance.',
+      );
+    } finally {
+      setSavingKey(null);
+    }
+  };
 
-        return updatedPatient;
-      })
-    );
+  const handleIssueGatePass = async (pat: ClearancePatient) => {
+    if (pat.isFallback) {
+      setSelectedPatient(pat);
+      setSlipModalVisible(true);
+      return;
+    }
+
+    if (pat.gatePassNo) {
+      setSelectedPatient(pat);
+      setSlipModalVisible(true);
+      return;
+    }
+
+    setSavingKey(`${pat.id}:gatepass`);
+    try {
+      const res = await mobileApiClient.wards.updateClearance(pat.id, {
+        department: 'BILLING',
+        cleared: true,
+      });
+      if (res?.data) {
+        const updated = mapClearanceRecord(res.data);
+        setPatients((prev) => prev.map((p) => (p.id === pat.id ? updated : p)));
+        setSelectedPatient(updated);
+        setSlipModalVisible(true);
+      }
+    } catch (err: any) {
+      Alert.alert('Gate Pass Error', err?.message || 'Could not generate gate pass.');
+    } finally {
+      setSavingKey(null);
+    }
   };
 
   const filteredPatients = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    if (!q) return patients;
     return patients.filter(
       (p) =>
-        p.name.toLowerCase().includes(search.toLowerCase()) ||
-        p.uhid.toLowerCase().includes(search.toLowerCase()) ||
-        p.bed.toLowerCase().includes(search.toLowerCase())
+        p.name.toLowerCase().includes(q) ||
+        p.uhid.toLowerCase().includes(q) ||
+        p.admissionId.toLowerCase().includes(q) ||
+        p.bed.toLowerCase().includes(q),
     );
   }, [patients, search]);
 
@@ -254,16 +460,31 @@ export default function DischargeClearanceScreen() {
     <View style={styles.container}>
       {/* Top Header */}
       <View style={styles.header}>
-        <Text style={styles.title}>IPD Discharge Clearance Hub</Text>
-        <Text style={styles.sub}>
-          4-Way Multi-Department Sign-off & Official Gate Pass Generation
-        </Text>
+        <View style={styles.headerTopRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title}>IPD Discharge Clearance Hub</Text>
+            <Text style={styles.sub}>
+              4-Way Multi-Department Sign-off & Official Gate Pass Generation
+            </Text>
+          </View>
+          <TouchableOpacity style={styles.refreshIconBtn} onPress={onRefresh}>
+            <RefreshCw size={15} color="#1565C0" />
+          </TouchableOpacity>
+        </View>
+
+        <View style={[styles.syncBadge, usingFallback ? styles.syncBadgeFallback : styles.syncBadgeLive]}>
+          <Text style={[styles.syncBadgeText, usingFallback ? { color: '#92400E' } : { color: '#065F46' }]}>
+            {usingFallback
+              ? 'Demo Fallback (0 live admissions returned)'
+              : `Live PostgreSQL Sync • ${patients.length} IPD Admission(s)`}
+          </Text>
+        </View>
 
         <View style={styles.searchBox}>
           <Search size={16} color="#64748B" />
           <TextInput
             style={styles.searchInput}
-            placeholder="Search by Patient name, UHID, or Bed No..."
+            placeholder="Search by Patient name, UHID, Admission #, or Bed..."
             value={search}
             onChangeText={setSearch}
             placeholderTextColor="#94A3B8"
@@ -272,226 +493,198 @@ export default function DischargeClearanceScreen() {
       </View>
 
       {/* Patient Clearance Cards */}
-      <ScrollView style={styles.listContainer} contentContainerStyle={{ paddingBottom: 30 }}>
-        {filteredPatients.map((pat) => {
-          const signedCount = [
-            pat.clearances.pharmacy.signed,
-            pat.clearances.laboratory.signed,
-            pat.clearances.nursing.signed,
-            pat.clearances.billing.signed,
-          ].filter(Boolean).length;
+      <ScrollView
+        style={styles.listContainer}
+        contentContainerStyle={{ paddingBottom: 30 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#1565C0']} />}
+      >
+        {loading && patients.length === 0 ? (
+          <View style={styles.loadingState}>
+            <ActivityIndicator size="large" color="#1565C0" />
+            <Text style={styles.loadingText}>Loading IPD Discharge Clearances...</Text>
+          </View>
+        ) : (
+          filteredPatients.map((pat) => {
+            const signedCount = [
+              pat.clearances.pharmacy.signed,
+              pat.clearances.laboratory.signed,
+              pat.clearances.nursing.signed,
+              pat.clearances.billing.signed,
+            ].filter(Boolean).length;
 
-          return (
-            <View key={pat.id} style={styles.patientCard}>
-              {/* Header Info */}
-              <View style={styles.cardHeader}>
-                <View>
-                  <Text style={styles.patientName}>{pat.name}</Text>
-                  <Text style={styles.patientMeta}>
-                    {pat.uhid} • {pat.gender}, {pat.age} yrs • {pat.bed} ({pat.ward})
-                  </Text>
-                </View>
-                <View
-                  style={[
-                    styles.statusBadge,
-                    pat.dischargeApproved ? styles.statusApproved : styles.statusProgress,
-                  ]}
-                >
-                  <Text
+            return (
+              <View key={pat.id} style={styles.patientCard}>
+                {/* Header Info */}
+                <View style={styles.cardHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.patientName}>{pat.name}</Text>
+                    <Text style={styles.patientMeta}>
+                      {pat.uhid} • {pat.admissionId} • {pat.bed} ({pat.ward})
+                    </Text>
+                  </View>
+                  <View
                     style={[
-                      styles.statusBadgeText,
-                      pat.dischargeApproved ? styles.textApproved : styles.textProgress,
+                      styles.statusBadge,
+                      pat.dischargeApproved ? styles.statusApproved : styles.statusProgress,
                     ]}
                   >
-                    {pat.dischargeApproved ? 'GATE PASS READY' : `${signedCount}/4 SIGNED`}
-                  </Text>
+                    <Text
+                      style={[
+                        styles.statusBadgeText,
+                        pat.dischargeApproved ? styles.textApproved : styles.textProgress,
+                      ]}
+                    >
+                      {pat.dischargeApproved
+                        ? pat.gatePassNo
+                          ? `GP: ${pat.gatePassNo}`
+                          : 'GATE PASS READY'
+                        : `${signedCount}/4 SIGNED`}
+                    </Text>
+                  </View>
                 </View>
-              </View>
 
-              <Text style={styles.diagText}>
-                <Text style={{ fontWeight: '700' }}>Dx: </Text>
-                {pat.diagnosis}
-              </Text>
-              <Text style={styles.docText}>Consultant: {pat.attendingDoctor}</Text>
+                <Text style={styles.diagText}>
+                  <Text style={{ fontWeight: '700' }}>Dx: </Text>
+                  {pat.diagnosis}
+                </Text>
+                <Text style={styles.docText}>Consultant: {pat.attendingDoctor}</Text>
 
-              {/* 4-Way Digital Clearance Checklist */}
-              <View style={styles.checklistSection}>
-                <Text style={styles.checklistTitle}>4-Way Departmental Sign-off Verification</Text>
+                {/* 4-Way Digital Clearance Checklist */}
+                <View style={styles.checklistSection}>
+                  <Text style={styles.checklistTitle}>4-Way Departmental Sign-off Verification</Text>
 
-                {/* 1. Pharmacy */}
-                <TouchableOpacity
-                  style={[styles.checkRow, pat.clearances.pharmacy.signed && styles.checkRowSigned]}
-                  onPress={() => toggleClearance(pat.id, 'pharmacy')}
-                >
-                  <View style={styles.checkLeft}>
-                    <Pill size={16} color={pat.clearances.pharmacy.signed ? '#1565C0' : '#64748B'} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.checkLabel}>1. Pharmacy Clearance</Text>
-                      <Text style={styles.checkDesc}>
-                        Dispensed meds reconciled, unused returns processed
-                      </Text>
-                      {pat.clearances.pharmacy.note && (
-                        <Text style={styles.signNote}>
-                          {pat.clearances.pharmacy.officer} • {pat.clearances.pharmacy.note}
-                        </Text>
-                      )}
-                    </View>
-                  </View>
-                  <CheckCircle2
-                    size={20}
-                    color={pat.clearances.pharmacy.signed ? '#1565C0' : '#CBD5E1'}
-                  />
-                </TouchableOpacity>
-
-                {/* 2. Laboratory */}
-                <TouchableOpacity
-                  style={[styles.checkRow, pat.clearances.laboratory.signed && styles.checkRowSigned]}
-                  onPress={() => toggleClearance(pat.id, 'laboratory')}
-                >
-                  <View style={styles.checkLeft}>
-                    <FlaskConical
-                      size={16}
-                      color={pat.clearances.laboratory.signed ? '#1565C0' : '#64748B'}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.checkLabel}>2. Laboratory Clearance</Text>
-                      <Text style={styles.checkDesc}>All diagnostic test reports authorized & finalized</Text>
-                      {pat.clearances.laboratory.note && (
-                        <Text style={styles.signNote}>
-                          {pat.clearances.laboratory.officer || 'Pending'} • {pat.clearances.laboratory.note}
-                        </Text>
-                      )}
-                    </View>
-                  </View>
-                  <CheckCircle2
-                    size={20}
-                    color={pat.clearances.laboratory.signed ? '#1565C0' : '#CBD5E1'}
-                  />
-                </TouchableOpacity>
-
-                {/* 3. Nursing Ward Handover */}
-                <TouchableOpacity
-                  style={[styles.checkRow, pat.clearances.nursing.signed && styles.checkRowSigned]}
-                  onPress={() => toggleClearance(pat.id, 'nursing')}
-                >
-                  <View style={styles.checkLeft}>
-                    <HeartPulse
-                      size={16}
-                      color={pat.clearances.nursing.signed ? '#1565C0' : '#64748B'}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.checkLabel}>3. Nursing Ward Handover Clearance</Text>
-                      <Text style={styles.checkDesc}>
-                        Catheters & lines removed, discharge vitals documented
-                      </Text>
-                      {pat.clearances.nursing.note && (
-                        <Text style={styles.signNote}>
-                          {pat.clearances.nursing.officer} • {pat.clearances.nursing.note}
-                        </Text>
-                      )}
-                    </View>
-                  </View>
-                  <CheckCircle2
-                    size={20}
-                    color={pat.clearances.nursing.signed ? '#1565C0' : '#CBD5E1'}
-                  />
-                </TouchableOpacity>
-
-                {/* 4. Billing & Financial Settlement */}
-                <TouchableOpacity
-                  style={[styles.checkRow, pat.clearances.billing.signed && styles.checkRowSigned]}
-                  onPress={() => toggleClearance(pat.id, 'billing')}
-                >
-                  <View style={styles.checkLeft}>
-                    <CreditCard
-                      size={16}
-                      color={pat.clearances.billing.signed ? '#1565C0' : '#64748B'}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.checkLabel}>4. Final Billing Settlement</Text>
-                      <Text style={styles.checkDesc}>
-                        Advance deducted, TPA approved, balance paid in full
-                      </Text>
-                      {pat.clearances.billing.note && (
-                        <Text style={styles.signNote}>
-                          {pat.clearances.billing.officer || 'Desk'} • {pat.clearances.billing.note}
-                        </Text>
-                      )}
-                    </View>
-                  </View>
-                  <CheckCircle2
-                    size={20}
-                    color={pat.clearances.billing.signed ? '#1565C0' : '#CBD5E1'}
-                  />
-                </TouchableOpacity>
-              </View>
-
-              {/* Financial Calculation Bar */}
-              <View style={styles.financeBox}>
-                <View style={styles.financeItem}>
-                  <Text style={styles.finLabel}>Total IPD Bill</Text>
-                  <Text style={styles.finVal}>₹{pat.financials.totalCharges.toLocaleString('en-IN')}</Text>
+                  {(
+                    [
+                      {
+                        key: 'pharmacy' as DeptKey,
+                        label: '1. Pharmacy Clearance',
+                        desc: 'Dispensed meds reconciled, unused returns processed',
+                        Icon: Pill,
+                      },
+                      {
+                        key: 'laboratory' as DeptKey,
+                        label: '2. Laboratory Clearance',
+                        desc: 'All diagnostic test reports authorized & finalized',
+                        Icon: FlaskConical,
+                      },
+                      {
+                        key: 'nursing' as DeptKey,
+                        label: '3. Nursing Ward Handover Clearance',
+                        desc: 'Catheters & lines removed, discharge vitals documented',
+                        Icon: HeartPulse,
+                      },
+                      {
+                        key: 'billing' as DeptKey,
+                        label: '4. Final Billing Settlement',
+                        desc: 'Advance deducted, TPA approved, balance paid in full',
+                        Icon: CreditCard,
+                      },
+                    ] as const
+                  ).map(({ key, label, desc, Icon }) => {
+                    const deptState = pat.clearances[key];
+                    const isSavingThis = savingKey === `${pat.id}:${key}`;
+                    return (
+                      <TouchableOpacity
+                        key={key}
+                        style={[styles.checkRow, deptState.signed && styles.checkRowSigned]}
+                        onPress={() => void toggleClearance(pat.id, key)}
+                        disabled={isSavingThis}
+                      >
+                        <View style={styles.checkLeft}>
+                          <Icon size={16} color={deptState.signed ? '#1565C0' : '#64748B'} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.checkLabel}>{label}</Text>
+                            <Text style={styles.checkDesc}>{desc}</Text>
+                            {(deptState.officer || deptState.note) && (
+                              <Text style={styles.signNote}>
+                                {deptState.officer || 'Pending'}
+                                {deptState.note ? ` • ${deptState.note}` : ''}
+                              </Text>
+                            )}
+                          </View>
+                        </View>
+                        {isSavingThis ? (
+                          <ActivityIndicator size="small" color="#1565C0" />
+                        ) : (
+                          <CheckCircle2
+                            size={20}
+                            color={deptState.signed ? '#1565C0' : '#CBD5E1'}
+                          />
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
-                <View style={styles.financeItem}>
-                  <Text style={styles.finLabel}>Advance Paid</Text>
-                  <Text style={styles.finVal}>-₹{pat.financials.advancePaid.toLocaleString('en-IN')}</Text>
-                </View>
-                {pat.financials.insuranceApproved > 0 && (
+
+                {/* Financial Calculation Bar */}
+                <View style={styles.financeBox}>
                   <View style={styles.financeItem}>
-                    <Text style={styles.finLabel}>TPA Covered</Text>
-                    <Text style={styles.finVal}>
-                      -₹{pat.financials.insuranceApproved.toLocaleString('en-IN')}
+                    <Text style={styles.finLabel}>Total IPD Bill</Text>
+                    <Text style={styles.finVal}>₹{pat.financials.totalCharges.toLocaleString('en-IN')}</Text>
+                  </View>
+                  <View style={styles.financeItem}>
+                    <Text style={styles.finLabel}>Paid / Advance</Text>
+                    <Text style={styles.finVal}>-₹{pat.financials.advancePaid.toLocaleString('en-IN')}</Text>
+                  </View>
+                  {pat.financials.insuranceApproved > 0 && (
+                    <View style={styles.financeItem}>
+                      <Text style={styles.finLabel}>TPA Covered</Text>
+                      <Text style={styles.finVal}>
+                        -₹{pat.financials.insuranceApproved.toLocaleString('en-IN')}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={styles.financeItem}>
+                    <Text style={styles.finLabel}>Net Balance</Text>
+                    <Text
+                      style={[
+                        styles.finVal,
+                        { color: pat.financials.balancePayable > 0 ? '#DC2626' : '#1565C0' },
+                      ]}
+                    >
+                      ₹{pat.financials.balancePayable.toLocaleString('en-IN')}
                     </Text>
                   </View>
-                )}
-                <View style={styles.financeItem}>
-                  <Text style={styles.finLabel}>Net Payable</Text>
-                  <Text
-                    style={[
-                      styles.finVal,
-                      { color: pat.financials.balancePayable > 0 ? '#DC2626' : '#1565C0' },
-                    ]}
-                  >
-                    ₹{pat.financials.balancePayable.toLocaleString('en-IN')}
-                  </Text>
+                </View>
+
+                {/* Action Buttons */}
+                <View style={styles.actionRow}>
+                  {pat.dischargeApproved ? (
+                    <TouchableOpacity
+                      style={styles.gatePassBtn}
+                      onPress={() => void handleIssueGatePass(pat)}
+                      disabled={savingKey === `${pat.id}:gatepass`}
+                    >
+                      {savingKey === `${pat.id}:gatepass` ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <FileCheck size={16} color="#FFFFFF" />
+                      )}
+                      <Text style={styles.gatePassBtnText}>
+                        View Official Discharge Slip & Gate Pass
+                      </Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      style={styles.pendingActionBtn}
+                      onPress={() => {
+                        Alert.alert(
+                          'Clearance in Progress',
+                          'Tap the departmental sign-off rows above to persist each clearance and auto-generate the Gate Pass.',
+                        );
+                      }}
+                    >
+                      <ShieldAlert size={16} color="#F59E0B" />
+                      <Text style={styles.pendingActionText}>
+                        Complete all 4 sign-offs to issue Gate Pass
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               </View>
-
-              {/* Action Buttons */}
-              <View style={styles.actionRow}>
-                {pat.dischargeApproved ? (
-                  <TouchableOpacity
-                    style={styles.gatePassBtn}
-                    onPress={() => {
-                      setSelectedPatient(pat);
-                      setSlipModalVisible(true);
-                    }}
-                  >
-                    <FileCheck size={16} color="#FFFFFF" />
-                    <Text style={styles.gatePassBtnText}>
-                      View Official Discharge Slip & Gate Pass
-                    </Text>
-                  </TouchableOpacity>
-                ) : (
-                  <TouchableOpacity
-                    style={styles.pendingActionBtn}
-                    onPress={() => {
-                      Alert.alert(
-                        'Clearance in Progress',
-                        'Tap the departmental sign-off rows above to complete the digital checklist.'
-                      );
-                    }}
-                  >
-                    <ShieldAlert size={16} color="#F59E0B" />
-                    <Text style={styles.pendingActionText}>
-                      Complete all 4 sign-offs to issue Gate Pass
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
-          );
-        })}
+            );
+          })
+        )}
       </ScrollView>
 
       {/* Official Discharge Clearance Slip Modal */}
@@ -500,7 +693,7 @@ export default function DischargeClearanceScreen() {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <View>
-                <Text style={styles.slipHospital}>KIZUNA MULTISPECIALITY HOSPITALS</Text>
+                <Text style={styles.slipHospital}>UYIRINAI MULTISPECIALITY HOSPITALS</Text>
                 <Text style={styles.slipSub}>Official Inpatient Discharge Clearance Slip & Gate Pass</Text>
               </View>
               <TouchableOpacity onPress={() => setSlipModalVisible(false)}>
@@ -512,7 +705,7 @@ export default function DischargeClearanceScreen() {
               {/* Gate Pass Code Banner */}
               <View style={styles.gatePassBanner}>
                 <Text style={styles.gatePassLabel}>SECURITY GATE PASS NO</Text>
-                <Text style={styles.gatePassCode}>{selectedPatient?.gatePassNo || 'GP-2026-9041'}</Text>
+                <Text style={styles.gatePassCode}>{selectedPatient?.gatePassNo || 'PENDING'}</Text>
                 <Text style={styles.gatePassSub}>Valid for Patient Ward Departure</Text>
               </View>
 
@@ -542,7 +735,9 @@ export default function DischargeClearanceScreen() {
                 </View>
                 <View style={styles.slipRow}>
                   <Text style={styles.slipColLabel}>Discharged On:</Text>
-                  <Text style={styles.slipColVal}>24 Nov 2026, 11:00 AM</Text>
+                  <Text style={styles.slipColVal}>
+                    {selectedPatient?.dischargedOn || 'Cleared for Departure'}
+                  </Text>
                 </View>
                 <View style={styles.slipRow}>
                   <Text style={styles.slipColLabel}>Attending Doctor:</Text>
@@ -555,19 +750,27 @@ export default function DischargeClearanceScreen() {
               <View style={styles.auditGrid}>
                 <View style={styles.auditItem}>
                   <CheckCircle2 size={14} color="#1565C0" />
-                  <Text style={styles.auditText}>Pharmacy: Reconciled & Billed</Text>
+                  <Text style={styles.auditText}>
+                    Pharmacy: {selectedPatient?.clearances.pharmacy.officer || 'Cleared'}
+                  </Text>
                 </View>
                 <View style={styles.auditItem}>
                   <CheckCircle2 size={14} color="#1565C0" />
-                  <Text style={styles.auditText}>Laboratory: All Tests Verified</Text>
+                  <Text style={styles.auditText}>
+                    Laboratory: {selectedPatient?.clearances.laboratory.officer || 'Cleared'}
+                  </Text>
                 </View>
                 <View style={styles.auditItem}>
                   <CheckCircle2 size={14} color="#1565C0" />
-                  <Text style={styles.auditText}>Nursing: Lines Removed & Vitals Logged</Text>
+                  <Text style={styles.auditText}>
+                    Nursing: {selectedPatient?.clearances.nursing.officer || 'Cleared'}
+                  </Text>
                 </View>
                 <View style={styles.auditItem}>
                   <CheckCircle2 size={14} color="#1565C0" />
-                  <Text style={styles.auditText}>Billing: Zero Balance Settled</Text>
+                  <Text style={styles.auditText}>
+                    Billing: {selectedPatient?.clearances.billing.officer || 'Cleared'}
+                  </Text>
                 </View>
               </View>
 
@@ -577,13 +780,13 @@ export default function DischargeClearanceScreen() {
                 <View style={styles.settleRow}>
                   <Text style={styles.settleLabel}>Total Hospital Bill:</Text>
                   <Text style={styles.settleVal}>
-                    ₹{selectedPatient?.financials.totalCharges.toLocaleString('en-IN')}
+                    ₹{(selectedPatient?.financials.totalCharges || 0).toLocaleString('en-IN')}
                   </Text>
                 </View>
                 <View style={styles.settleRow}>
-                  <Text style={styles.settleLabel}>Advance Deposit Deducted:</Text>
+                  <Text style={styles.settleLabel}>Payments / Advance Deducted:</Text>
                   <Text style={styles.settleVal}>
-                    -₹{selectedPatient?.financials.advancePaid.toLocaleString('en-IN')}
+                    -₹{(selectedPatient?.financials.advancePaid || 0).toLocaleString('en-IN')}
                   </Text>
                 </View>
                 {(selectedPatient?.financials.insuranceApproved || 0) > 0 && (
@@ -596,7 +799,10 @@ export default function DischargeClearanceScreen() {
                 )}
                 <View style={[styles.settleRow, { borderTopWidth: 1, borderColor: '#CBD5E1', paddingTop: 6 }]}>
                   <Text style={styles.settleGrandLabel}>Final Balance Dues:</Text>
-                  <Text style={styles.settleGrandVal}>₹ 0.00 (PAID IN FULL)</Text>
+                  <Text style={styles.settleGrandVal}>
+                    ₹{(selectedPatient?.financials.balancePayable || 0).toLocaleString('en-IN')}{' '}
+                    {(selectedPatient?.financials.balancePayable || 0) === 0 ? '(PAID IN FULL)' : '(DUE)'}
+                  </Text>
                 </View>
               </View>
 
@@ -618,7 +824,7 @@ export default function DischargeClearanceScreen() {
               onPress={() => {
                 Alert.alert(
                   'Discharge Slip Generated',
-                  `Gate Pass ${selectedPatient?.gatePassNo} printed. Ward Bed ${selectedPatient?.bed} marked for housekeeping turnover.`
+                  `Gate Pass ${selectedPatient?.gatePassNo} verified. Ward ${selectedPatient?.bed} ready for housekeeping turnover.`,
                 );
                 setSlipModalVisible(false);
               }}
@@ -641,8 +847,27 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
   },
+  headerTopRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  refreshIconBtn: {
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
   title: { fontSize: 18, fontWeight: '800', color: '#183153' },
   sub: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  syncBadge: {
+    marginTop: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignSelf: 'flex-start',
+  },
+  syncBadgeLive: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+  syncBadgeFallback: { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' },
+  syncBadgeText: { fontSize: 10, fontWeight: '800' },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -655,6 +880,8 @@ const styles = StyleSheet.create({
   },
   searchInput: { flex: 1, fontSize: 13, color: '#183153' },
   listContainer: { padding: 16 },
+  loadingState: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40, gap: 10 },
+  loadingText: { fontSize: 13, color: '#64748B', fontWeight: '600' },
   patientCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
@@ -668,7 +895,7 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     elevation: 2,
   },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
+  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
   patientName: { fontSize: 16, fontWeight: '800', color: '#183153' },
   patientMeta: { fontSize: 12, color: '#64748B', marginTop: 2 },
   statusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },

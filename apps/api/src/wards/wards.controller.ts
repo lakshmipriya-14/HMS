@@ -1,8 +1,15 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { WardsService } from './wards.service';
-import { AdmitPatientDto, DischargePatientDto, TransferBedDto, AuthUserDto } from '@multispeciality-hms/contracts';
+import {
+  AdmitPatientDto,
+  DischargePatientDto,
+  TransferBedDto,
+  UpdateDischargeClearanceDto,
+  AuthUserDto,
+  Role,
+} from '@multispeciality-hms/contracts';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { RequirePermissions, Scoped } from '../common/decorators/roles.decorator';
+import { RequirePermissions, Roles, Scoped } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 
@@ -47,7 +54,20 @@ export class WardsController {
   }
 
   @Get('admissions')
-  @RequirePermissions('ADMISSIONS:VIEW')
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.HOSPITAL_ADMIN,
+    Role.DEPARTMENT_ADMIN,
+    Role.WARD_MANAGER,
+    Role.DOCTOR,
+    Role.NURSE,
+    Role.HEAD_NURSE,
+    Role.RECEPTIONIST,
+    Role.BILLING_STAFF,
+    Role.INSURANCE_STAFF,
+    Role.PHARMACIST,
+    Role.LAB_TECHNICIAN,
+  )
   @ApiOperation({ summary: 'List active and historical IPD admissions' })
   async findAdmissions(
     @CurrentUser() actor?: AuthUserDto,
@@ -69,6 +89,56 @@ export class WardsController {
     const data = await this.service.findOneAdmission(id, actor);
     return {
       message: 'Admission record retrieved',
+      data,
+    };
+  }
+
+  @Get('admissions/:id/clearance')
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.HOSPITAL_ADMIN,
+    Role.DEPARTMENT_ADMIN,
+    Role.WARD_MANAGER,
+    Role.BILLING_STAFF,
+    Role.INSURANCE_STAFF,
+    Role.PHARMACIST,
+    Role.LAB_TECHNICIAN,
+    Role.NURSE,
+    Role.HEAD_NURSE,
+    Role.DOCTOR,
+  )
+  @ApiOperation({ summary: 'Get 4-way IPD discharge clearance status and financial summary' })
+  async getAdmissionClearance(@Param('id') id: string, @CurrentUser() actor?: AuthUserDto) {
+    const data = await this.service.getClearance(id, actor);
+    return {
+      message: 'Admission discharge clearance status retrieved',
+      data,
+    };
+  }
+
+  @Post('admissions/:id/clearance')
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.HOSPITAL_ADMIN,
+    Role.DEPARTMENT_ADMIN,
+    Role.WARD_MANAGER,
+    Role.BILLING_STAFF,
+    Role.PHARMACIST,
+    Role.LAB_TECHNICIAN,
+    Role.NURSE,
+    Role.HEAD_NURSE,
+  )
+  @ApiOperation({ summary: 'Update departmental 4-way discharge clearance and issue gate pass' })
+  async updateAdmissionClearance(
+    @Param('id') id: string,
+    @Body() dto: UpdateDischargeClearanceDto,
+    @CurrentUser() actor?: AuthUserDto,
+  ) {
+    const data = await this.service.updateClearance(id, dto, actor);
+    return {
+      message: data.gatePassNumber
+        ? `Clearance updated. Official Gate Pass ${data.gatePassNumber} ready.`
+        : 'Departmental discharge clearance updated',
       data,
     };
   }
